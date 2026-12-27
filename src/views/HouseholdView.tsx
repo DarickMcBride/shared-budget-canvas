@@ -1,0 +1,349 @@
+import React, { useState } from 'react';
+import { ArrowUpRight, CheckCircle2, Edit3, Home, Shield, Zap } from 'lucide-react';
+import { MoneyFlowCanvas } from '../components/canvas/MoneyFlowCanvas';
+import type { EditorTarget } from '../components/editors/EditBottomSheet';
+import { useBudget } from '../store/budgetStore';
+import { fmtCurrency, fmtSignedCurrency, PERSON_ACCENTS } from '../utils/format';
+
+interface HouseholdViewProps {
+  onOpenEditor: (target: EditorTarget) => void;
+}
+
+export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) => {
+  const { activeDoc, activeComputed, setActiveTab } = useBudget();
+  const [cadence, setCadence] = useState<'monthly' | 'weekly' | 'biweekly'>('monthly');
+
+  if (!activeDoc || !activeComputed) return null;
+
+  const { shared, combined, settlements } = activeComputed;
+  const b = activeDoc.sharedBills;
+  const p3Name = activeDoc.people[2]?.name || 'Person 3';
+
+  const combinedVal =
+    cadence === 'monthly'
+      ? combined.leftOver
+      : cadence === 'weekly'
+      ? combined.weekly
+      : combined.biweekly;
+
+  const handleEditBillGroup = (group: 'mortgage' | 'taxes' | 'utilities') => {
+    if (group === 'mortgage') {
+      onOpenEditor({
+        kind: 'sharedBill',
+        field: 'extraMortgage',
+        label: 'Extra Mortgage',
+        value: b.extraMortgage,
+        subtitle: 'Monthly Extra Principal ($)',
+      });
+    } else if (group === 'taxes') {
+      onOpenEditor({
+        kind: 'sharedBill',
+        field: 'propertyTaxesMonthly',
+        label: 'Property Taxes',
+        value: b.propertyTaxesMonthly,
+        subtitle: 'Monthly Property Taxes ($)',
+      });
+    } else {
+      onOpenEditor({
+        kind: 'sharedBill',
+        field: 'trashWater',
+        label: 'Trash, Water, Sewer',
+        value: b.trashWater,
+        subtitle: 'Monthly Shared Bill ($)',
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Hero KPI Strip */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="surface-card rounded-3xl p-4 sm:p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Total Monthly Shared Bills
+          </div>
+          <div className="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums mt-1.5">
+            {fmtCurrency(shared.totalMonthlySharedBills)}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-2 flex items-center gap-2 tabular-nums">
+            <span>Mortgage {fmtCurrency(shared.totalMortgage, 0)}</span>
+            <span>·</span>
+            <span>Util {fmtCurrency(shared.sharedUtilitiesTotal, 0)}</span>
+          </div>
+        </div>
+
+        <div className="surface-card rounded-3xl p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Combined Left Over
+            </span>
+            <div className="inline-flex p-0.5 rounded-lg surface-elevated text-[10px] font-semibold">
+              {(['monthly', 'weekly', 'biweekly'] as const).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setCadence(c)}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    cadence === c ? 'bg-emerald-500 text-slate-950' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {c === 'monthly' ? 'Mo' : c === 'weekly' ? 'Wk' : '2Wk'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-emerald-500 dark:text-emerald-400 mt-1.5">
+            {fmtCurrency(combinedVal)}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+            {activeDoc.people[0]?.name} + {activeDoc.people[1]?.name} combined cashflow
+          </div>
+        </div>
+
+        <div className="surface-card rounded-3xl p-4 sm:p-5 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Settlement Balance
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-500 dark:text-emerald-400">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Balanced
+            </span>
+          </div>
+          <div className="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums mt-1.5">
+            {fmtCurrency(settlements.totalNetCheck)}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+            {settlements.transfers.length} net transfer{settlements.transfers.length === 1 ? '' : 's'} active
+          </div>
+        </div>
+      </section>
+
+      {/* Interactive Money Flow & Net Settlements Canvas */}
+      <MoneyFlowCanvas
+        computed={activeComputed}
+        onSelectPerson={(idx) => setActiveTab(String(idx) as '0' | '1' | '2')}
+        onEditBillGroup={handleEditBillGroup}
+      />
+
+      {/* People's Monthly Shared Share Matrix */}
+      <section className="surface-card rounded-3xl p-4 sm:p-5">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h3 className="text-sm font-semibold tracking-tight">People&apos;s Monthly Shared Share</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Tap a person to open their full budget
+            </p>
+          </div>
+          <span className="text-xs font-bold tabular-nums text-slate-500 dark:text-slate-300">
+            Total {fmtCurrency(shared.totalSharesAll)}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {shared.shares.map((share, idx) => {
+            const accent = PERSON_ACCENTS[idx] || PERSON_ACCENTS[0];
+            return (
+              <button
+                key={share.name}
+                type="button"
+                onClick={() => setActiveTab(String(idx) as '0' | '1' | '2')}
+                className="text-left rounded-2xl surface-elevated hover:border-sky-500/40 p-3.5 transition space-y-2.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-sm flex items-center gap-2">
+                    <span className={`w-2.5 h-2.5 rounded-full ${accent.dot}`} />
+                    {share.name}
+                  </span>
+                  <span className="text-sm font-bold tabular-nums flex items-center gap-1">
+                    {fmtCurrency(share.total)}
+                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[11px] tabular-nums">
+                  <div className="rounded-xl bg-slate-200/50 dark:bg-slate-900/60 px-2 py-1.5">
+                    <div className="text-slate-500 dark:text-slate-400 text-[10px]">Mortgage</div>
+                    <div className="font-semibold">{fmtCurrency(share.mortgage, 0)}</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-200/50 dark:bg-slate-900/60 px-2 py-1.5">
+                    <div className="text-slate-500 dark:text-slate-400 text-[10px]">Taxes</div>
+                    <div className="font-semibold">{fmtCurrency(share.taxes, 0)}</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-200/50 dark:bg-slate-900/60 px-2 py-1.5">
+                    <div className="text-slate-500 dark:text-slate-400 text-[10px]">Utilities</div>
+                    <div className="font-semibold">{fmtCurrency(share.utilities, 0)}</div>
+                  </div>
+                </div>
+                {idx > 0 && (
+                  <div className="text-[11px] flex items-center justify-between text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span>Net vs. {activeDoc.people[0]?.name}</span>
+                    <span className="font-semibold">{fmtSignedCurrency(share.owesP1)}</span>
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Tap-to-Edit Shared Bills Cards */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Mortgage Card */}
+        <div className="surface-card rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-sky-500/15 text-sky-500 dark:text-sky-400 flex items-center justify-center">
+                <Home className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-semibold">Mortgage</h3>
+            </div>
+            <span className="text-sm font-bold tabular-nums">{fmtCurrency(shared.totalMortgage, 0)}</span>
+          </div>
+          <div className="space-y-1.5">
+            {(
+              [
+                { field: 'firstLoan', label: 'First Loan', val: b.firstLoan },
+                { field: 'secondLoan', label: 'Second Loan', val: b.secondLoan },
+                { field: 'extraMortgage', label: 'Extra Mortgage', val: b.extraMortgage },
+              ] as const
+            ).map((row) => (
+              <button
+                key={row.field}
+                type="button"
+                onClick={() =>
+                  onOpenEditor({
+                    kind: 'sharedBill',
+                    field: row.field,
+                    label: row.label,
+                    value: row.val,
+                    subtitle: 'Monthly Amount ($)',
+                  })
+                }
+                className="w-full min-h-[44px] px-3 py-2 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between text-sm transition cursor-pointer"
+              >
+                <span className="text-slate-600 dark:text-slate-300">{row.label}</span>
+                <span className="font-semibold tabular-nums flex items-center gap-1.5">
+                  {fmtCurrency(row.val)}
+                  <Edit3 className="w-3.5 h-3.5 text-slate-400" />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Taxes & Insurance Card */}
+        <div className="surface-card rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-violet-500/15 text-violet-500 dark:text-violet-400 flex items-center justify-center">
+                <Shield className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-semibold">Taxes &amp; Insurance</h3>
+            </div>
+            <span className="text-sm font-bold tabular-nums">
+              {fmtCurrency(shared.totalTaxesInsuranceMonthly)}/mo
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                onOpenEditor({
+                  kind: 'sharedBill',
+                  field: 'propertyTaxesMonthly',
+                  label: 'Property Taxes',
+                  value: b.propertyTaxesMonthly,
+                  subtitle: 'Monthly Property Taxes ($)',
+                })
+              }
+              className="w-full min-h-[44px] px-3 py-2 rounded-2xl surface-elevated hover:border-violet-500/40 flex items-center justify-between text-sm transition cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-slate-600 dark:text-slate-300">Property Taxes</div>
+                <div className="text-[11px] text-slate-400 tabular-nums">
+                  {fmtCurrency(shared.propertyTaxesAnnual, 0)}/yr
+                </div>
+              </div>
+              <span className="font-semibold tabular-nums flex items-center gap-1.5">
+                {fmtCurrency(b.propertyTaxesMonthly)}/mo
+                <Edit3 className="w-3.5 h-3.5 text-slate-400" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onOpenEditor({
+                  kind: 'sharedBill',
+                  field: 'homeInsuranceAnnual',
+                  label: 'Home Insurance',
+                  value: b.homeInsuranceAnnual,
+                  subtitle: 'Annual Home Insurance ($/yr)',
+                })
+              }
+              className="w-full min-h-[44px] px-3 py-2 rounded-2xl surface-elevated hover:border-violet-500/40 flex items-center justify-between text-sm transition cursor-pointer"
+            >
+              <div className="text-left">
+                <div className="text-slate-600 dark:text-slate-300">Home Insurance</div>
+                <div className="text-[11px] text-slate-400 tabular-nums">
+                  {fmtCurrency(b.homeInsuranceAnnual, 0)}/yr
+                </div>
+              </div>
+              <span className="font-semibold tabular-nums flex items-center gap-1.5">
+                {fmtCurrency(shared.homeInsuranceMonthly)}/mo
+                <Edit3 className="w-3.5 h-3.5 text-slate-400" />
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Utilities Card */}
+        <div className="surface-card rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 flex items-center justify-center">
+                <Zap className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-semibold">Utilities</h3>
+            </div>
+            <span className="text-sm font-bold tabular-nums">
+              {fmtCurrency(shared.sharedUtilitiesTotal, 0)}/mo
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {(
+              [
+                { field: 'trashWater', label: 'Trash, Water, Sewer', val: b.trashWater },
+                { field: 'smud', label: 'Electric (Shared)', val: b.smud },
+                { field: 'pge', label: 'Gas / PGE (Shared)', val: b.pge },
+                { field: 'p3Smud', label: `Electric (${p3Name})`, val: b.p3Smud },
+                { field: 'p3Pge', label: `Gas / PGE (${p3Name})`, val: b.p3Pge },
+              ] as const
+            ).map((row) => (
+              <button
+                key={row.field}
+                type="button"
+                onClick={() =>
+                  onOpenEditor({
+                    kind: 'sharedBill',
+                    field: row.field,
+                    label: row.label,
+                    value: row.val,
+                    subtitle: 'Monthly Utility ($)',
+                  })
+                }
+                className="w-full min-h-[42px] px-3 py-1.5 rounded-2xl surface-elevated hover:border-emerald-500/40 flex items-center justify-between text-xs sm:text-sm transition cursor-pointer"
+              >
+                <span className="text-slate-600 dark:text-slate-300 truncate">{row.label}</span>
+                <span className="font-semibold tabular-nums flex items-center gap-1.5 shrink-0">
+                  {fmtCurrency(row.val, 0)}
+                  <Edit3 className="w-3 h-3 text-slate-400" />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};

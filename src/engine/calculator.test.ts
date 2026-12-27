@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { computeBudget } from './calculator';
+import { createDemoBudget } from './demoData';
+import { buildSandboxDiff } from './sandboxDiff';
+
+describe('computeBudget formula engine', () => {
+  it('computes shared bills, CEILING mortgage, ROUND utilities, and zero-sum settlements accurately', () => {
+    const doc = createDemoBudget();
+    const res = computeBudget(doc);
+
+    // Mortgage: ceil(2150.5 + 520.25 + 240) = ceil(2910.75) = 2911
+    expect(res.shared.totalMortgage).toBe(2911);
+    // Person 3 mortgage: 1500 + 240/3 = 1580; Person 1 & 2: (2911 - 1580)/2 = 665.5
+    expect(res.shared.shares[2].mortgage).toBe(1580);
+    expect(res.shared.shares[0].mortgage).toBe(665.5);
+    expect(res.shared.shares[1].mortgage).toBe(665.5);
+
+    // Taxes & Insurance
+    expect(res.shared.propertyTaxesAnnual).toBe(14400);
+    expect(res.shared.homeInsuranceMonthly).toBe(160);
+    expect(res.shared.shares[0].taxes).toBe(400);
+
+    // Utilities: shared = 165+60+48 = 273 -> round(273/3)=91; P3 = round(165/3)+85+52 = 55+85+52 = 192
+    expect(res.shared.sharedUtilitiesTotal).toBe(273);
+    expect(res.shared.shares[0].utilities).toBe(91);
+    expect(res.shared.shares[2].utilities).toBe(192);
+
+    // Zero-sum household settlement check must always equal 0
+    expect(Math.abs(res.settlements.totalNetCheck)).toBeLessThan(0.0001);
+  });
+
+  it('handles Mortgage vs Tax account split with PGE offset and Total Insurance linkage', () => {
+    const doc = createDemoBudget();
+    const res = computeBudget(doc);
+    const p1 = res.people[0];
+
+    // Insurance items: 175 + 135 - 70 = 240
+    expect(p1.totalInsurance).toBe(240);
+    // Tax items: 35 + 110 + 120 = 265; plus PGE (48) = 313
+    expect(p1.addToTaxAccount).toBe(313);
+    // Total expenses = addToMortgageAccount + addToTaxAccount
+    expect(p1.totalExpenses).toBeCloseTo((p1.addToMortgageAccount || 0) + (p1.addToTaxAccount || 0), 6);
+    // Person 1 owed to Person 3 includes Fiber(25) + Cleaner(140) + Total Insurance(240) = 405
+    expect(p1.owedByTarget['Taylor']).toBe(405);
+  });
+
+  it('recalculates weekly groceries formula and spending allowance cashflow', () => {
+    const doc = createDemoBudget();
+    const base = computeBudget(doc);
+    const p2 = base.people[1];
+    const groceries = p2.expenses.find((e) => e.name === 'Groceries')!;
+    expect(groceries.computedAmount).toBeCloseTo((300 * 52) / 12, 4);
+    expect(p2.leftOverAfterAllowance).toBeCloseTo(p2.leftOver - 450, 4);
+
+    // Bump weekly groceries by $50/wk -> monthly increases by 50*52/12 = 216.6667
+    const modified = structuredClone(doc);
+    modified.people[1].expenses.find((e) => e.name === 'Groceries')!.weeklyAmount = 350;
+    const after = computeBudget(modified);
+    expect(base.combined.leftOver - after.combined.leftOver).toBeCloseTo((50 * 52) / 12, 4);
+  });
+
+  it('keeps zero-sum net settlement invariant when adding or removing payee expenses', () => {
+    const doc = createDemoBudget();
+    doc.people[0].expenses.push({
+      id: 'exp-new',
+      row: 99,
+      name: 'Streaming Split (Pay Morgan)',
+      amount: 25,
+      formula: null,
+      weeklyAmount: null,
+      category: 'Subscriptions',
+      account: 'Mortgage',
+      linked: false,
+      linkedTarget: null,
+    });
+    const res = computeBudget(doc);
+    expect(res.people[0].owedByTarget['Morgan']).toBe(25);
+    expect(Math.abs(res.settlements.totalNetCheck)).toBeLessThan(0.0001);
+  });
+});
+
+describe('buildSandboxDiff', () => {
+  it('orders deletes in descending row order and emits minimal ops', () => {
+    const live = createDemoBudget();
+    const draft = structuredClone(live);
+
+    draft.sharedBills.extraMortgage = 360;
+    draft.people[1].monthlySpendingAllowance = 600;
+    // Delete rows 29 and 31 on Person 0 (must emit row 31 BEFORE row 29!)
+    draft.people[0].expenses = draft.people[0].expenses.filter((e) => e.row !== 29 && e.row !== 31);
+    // Add one expense on Person 1
+    draft.people[1].expenses.push({
+      id: 'new-1',
+      row: -1,
+      name: 'Cloud Backup',
+      amount: 9.99,
+      formula: null,
+      weeklyAmount: null,
+      category: 'Subscriptions',
+      account: null,
+      linked: false,
+      linkedTarget: null,
+    });
+
+    const diff = buildSandboxDiff(live, draft);
+    const deleteOps = diff.ops.filter((o) => o.type === 'deleteExpense');
+    expect(deleteOps).toHaveLength(2);
+    expect(deleteOps[0].type === 'deleteExpense' && deleteOps[0].row).toBe(31);
+    expect(deleteOps[1].type === 'deleteExpense' && deleteOps[1].row).toBe(29);
+    expect(diff.ops.some((o) => o.type === 'updateSharedBill' && o.field === 'extraMortgage')).toBe(true);
+    expect(diff.ops.some((o) => o.type === 'updateAllowance' && o.amount === 600)).toBe(true);
+    expect(diff.ops.some((o) => o.type === 'addExpense' && o.name === 'Cloud Backup')).toBe(true);
+    expect(diff.summaries.length).toBe(5);
+  });
+});

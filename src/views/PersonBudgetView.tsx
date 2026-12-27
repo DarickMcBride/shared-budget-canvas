@@ -1,0 +1,478 @@
+import React, { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Edit3,
+  Link2,
+  Plus,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react';
+import { CategoryCharts } from '../components/charts/CategoryCharts';
+import type { EditorTarget } from '../components/editors/EditBottomSheet';
+import type { SubSectionType } from '../engine/types';
+import { useBudget } from '../store/budgetStore';
+import { fmtCurrency, fmtPercent, getCategoryStyle, PERSON_ACCENTS } from '../utils/format';
+
+interface PersonBudgetViewProps {
+  personIndex: number;
+  onOpenEditor: (target: EditorTarget) => void;
+}
+
+export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
+  personIndex,
+  onOpenEditor,
+}) => {
+  const { activeDoc, activeComputed, setActiveTab } = useBudget();
+  const [cadence, setCadence] = useState<'monthly' | 'weekly' | 'biweekly'>('monthly');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [openSection, setOpenSection] = useState<SubSectionType | null>('insurance');
+
+  if (!activeDoc || !activeComputed) return null;
+  const rawPerson = activeDoc.people[personIndex];
+  const person = activeComputed.people[personIndex];
+  if (!rawPerson || !person) return null;
+
+  const accent = PERSON_ACCENTS[personIndex] || PERSON_ACCENTS[0];
+  const filteredExpenses = selectedCategory
+    ? person.expenses.filter((e) => e.category === selectedCategory)
+    : person.expenses;
+
+  const leftOverDisplay =
+    cadence === 'monthly'
+      ? person.leftOver
+      : cadence === 'weekly'
+      ? person.weeklyMoney
+      : person.biweeklyMoney;
+
+  const afterAllowanceDisplay =
+    person.leftOverAfterAllowance !== null
+      ? cadence === 'monthly'
+        ? person.leftOverAfterAllowance
+        : cadence === 'weekly'
+        ? person.weeklyAfterAllowance || 0
+        : person.biweeklyAfterAllowance || 0
+      : null;
+
+  const combinedDisplay =
+    cadence === 'monthly'
+      ? activeComputed.combined.leftOver
+      : cadence === 'weekly'
+      ? activeComputed.combined.weekly
+      : activeComputed.combined.biweekly;
+
+  const renderCollapsibleSubSection = (
+    section: SubSectionType,
+    title: string,
+    totalLabel: string,
+    monthlyEquiv: number | null
+  ) => {
+    const items = section === 'insurance' ? rawPerson.insuranceItems : rawPerson[section];
+    const isOpen = openSection === section;
+    return (
+      <div className="surface-card rounded-3xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setOpenSection(isOpen ? null : section)}
+          className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {isOpen ? (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <div className="text-sm font-semibold truncate">{title}</div>
+              {monthlyEquiv !== null && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {fmtCurrency(monthlyEquiv)}/mo reserve
+                </div>
+              )}
+            </div>
+          </div>
+          <span className="text-sm font-bold tabular-nums shrink-0">{totalLabel}</span>
+        </button>
+
+        {isOpen && (
+          <div className="px-4 sm:px-5 pb-4 space-y-1.5 border-t border-slate-200/70 dark:border-slate-800/80 pt-3">
+            {items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() =>
+                  onOpenEditor({
+                    kind: 'subItem',
+                    personIndex,
+                    section,
+                    item,
+                    sectionLabel: title,
+                  })
+                }
+                className="w-full min-h-[42px] px-3 py-2 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between gap-2 text-xs sm:text-sm transition cursor-pointer"
+              >
+                <span className="truncate text-slate-700 dark:text-slate-200">{item.name}</span>
+                <span
+                  className={`font-semibold tabular-nums shrink-0 flex items-center gap-1.5 ${
+                    item.amount < 0 ? 'text-emerald-500 dark:text-emerald-400' : ''
+                  }`}
+                >
+                  {fmtCurrency(item.amount)}
+                  <Edit3 className="w-3 h-3 text-slate-400" />
+                </span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() =>
+                onOpenEditor({ kind: 'addSubItem', personIndex, section, sectionLabel: title })
+              }
+              className="w-full min-h-[40px] rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-xs font-semibold text-sky-500 dark:text-sky-400 flex items-center justify-center gap-1.5 hover:bg-sky-500/5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add {title.replace(/s$/, '')}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Person Header & Cadence Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className={`w-3 h-3 rounded-full ${accent.dot}`} />
+          <h2 className="text-lg sm:text-xl font-bold tracking-tight">{person.name}&apos;s Budget</h2>
+        </div>
+        {person.totalIncome > 0 && (
+          <div className="inline-flex p-1 rounded-xl surface-card text-xs font-semibold">
+            {(['monthly', 'weekly', 'biweekly'] as const).map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCadence(c)}
+                className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+                  cadence === c ? 'bg-sky-500 text-slate-950' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {c === 'monthly' ? 'Monthly' : c === 'weekly' ? 'Weekly' : 'Biweekly'}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Hero KPI Grid */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {person.totalIncome > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              const firstInc = rawPerson.incomeItems[0];
+              if (firstInc) onOpenEditor({ kind: 'income', personIndex, item: firstInc });
+            }}
+            className="text-left surface-card hover:border-sky-500/40 rounded-3xl p-4 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>Total Income</span>
+              <Edit3 className="w-3.5 h-3.5" />
+            </div>
+            <div className="text-xl sm:text-2xl font-bold tabular-nums mt-1.5">
+              {fmtCurrency(person.totalIncome, 0)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+              {rawPerson.incomeItems.map((i) => `${i.name} ${fmtCurrency(i.amount, 0)}`).join(' + ')}
+            </div>
+          </button>
+        )}
+
+        <div className="surface-card rounded-3xl p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">Total Expenses</div>
+          <div className="text-xl sm:text-2xl font-bold tabular-nums mt-1.5">
+            {fmtCurrency(person.totalExpenses)}
+          </div>
+          {person.totalIncome > 0 && (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              {fmtPercent(person.expenseRatio)} of income
+            </div>
+          )}
+        </div>
+
+        {person.totalIncome > 0 && (
+          <div className="surface-card rounded-3xl p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Left Over ({cadence === 'monthly' ? 'Mo' : cadence === 'weekly' ? 'Wk' : '2Wk'})
+            </div>
+            <div className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-500 dark:text-emerald-400 mt-1.5">
+              {fmtCurrency(leftOverDisplay)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              {fmtCurrency(person.weeklyMoney)}/wk · {fmtCurrency(person.biweeklyMoney)}/2wk
+            </div>
+          </div>
+        )}
+
+        {/* Layout-specific 4th Hero Card */}
+        {person.layout === 'detailed' && (
+          <div className="surface-card rounded-3xl p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Combined Left Over
+            </div>
+            <div className="text-xl sm:text-2xl font-bold tabular-nums text-sky-500 dark:text-sky-400 mt-1.5">
+              {fmtCurrency(combinedDisplay)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              {activeDoc.people[0]?.name} + {activeDoc.people[1]?.name}
+            </div>
+          </div>
+        )}
+
+        {person.layout === 'allowance' && afterAllowanceDisplay !== null && (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenEditor({
+                kind: 'allowance',
+                personIndex,
+                amount: rawPerson.monthlySpendingAllowance || 0,
+              })
+            }
+            className="text-left surface-card hover:border-violet-500/40 rounded-3xl p-4 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>After Allowance</span>
+              <Edit3 className="w-3.5 h-3.5" />
+            </div>
+            <div className="text-xl sm:text-2xl font-bold tabular-nums text-violet-500 dark:text-violet-400 mt-1.5">
+              {fmtCurrency(afterAllowanceDisplay)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              Allowance: {fmtCurrency(person.monthlySpendingAllowance || 0, 0)}/mo
+            </div>
+          </button>
+        )}
+
+        {person.layout === 'compact' && (
+          <div className="surface-card rounded-3xl p-4 col-span-1 lg:col-span-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-semibold">Sub-Totals Owed</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {Object.entries(person.owedByTarget).map(([targetName, amt]) => (
+                <div
+                  key={targetName}
+                  className="px-3 py-1.5 rounded-xl surface-elevated text-xs tabular-nums"
+                >
+                  Owes <strong>{targetName}</strong>: <strong className="text-sky-500 dark:text-sky-300">{fmtCurrency(amt)}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Detailed Layout: Account Transfer Splits + Secondary Income Items */}
+      {person.layout === 'detailed' && (
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="surface-card rounded-3xl p-4 flex items-center justify-between">
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Add to Mortgage Account</div>
+              <div className="text-lg font-bold tabular-nums mt-0.5">
+                {fmtCurrency(person.addToMortgageAccount || 0)}
+              </div>
+              <div className="text-[11px] text-slate-400">Includes −Gas/PGE offset</div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold">
+              Mortgage
+            </span>
+          </div>
+
+          <div className="surface-card rounded-3xl p-4 flex items-center justify-between">
+            <div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Add to Tax Account</div>
+              <div className="text-lg font-bold tabular-nums mt-0.5">
+                {fmtCurrency(person.addToTaxAccount || 0)}
+              </div>
+              <div className="text-[11px] text-slate-400">Includes +Gas/PGE offset</div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300 text-xs font-semibold">
+              Tax
+            </span>
+          </div>
+
+          <div className="surface-card rounded-3xl p-4 flex flex-col justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">Sub-Totals Owed</div>
+            <div className="flex flex-wrap gap-2">
+              {Object.entries(person.owedByTarget).map(([targetName, amt]) => (
+                <span
+                  key={targetName}
+                  className="text-xs px-2.5 py-1 rounded-xl surface-elevated tabular-nums"
+                >
+                  → {targetName}: <strong>{fmtCurrency(amt)}</strong>
+                </span>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Charts (for layouts with categories) */}
+      {person.categoryBreakdown.length > 0 && (
+        <CategoryCharts
+          person={person}
+          selectedCategory={selectedCategory}
+          onSelectCategory={setSelectedCategory}
+        />
+      )}
+
+      {/* Monthly Expenses List + Collapsible Yearly/Insurance side-by-side on desktop */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <section
+          className={`${
+            person.layout === 'detailed' ? 'lg:col-span-8' : 'lg:col-span-12'
+          } surface-card rounded-3xl p-4 sm:p-5 space-y-3`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight">
+                Monthly Expenses
+                {selectedCategory ? ` · ${selectedCategory}` : ''}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {filteredExpenses.length} items · tap any row to edit
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenEditor({ kind: 'addExpense', personIndex })}
+              className="min-h-[38px] px-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> Add
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            {filteredExpenses.map((exp) => {
+              const catStyle = getCategoryStyle(exp.category);
+              const rawItem = rawPerson.expenses.find((x) => x.id === exp.id);
+              return (
+                <button
+                  key={exp.id}
+                  type="button"
+                  onClick={() => {
+                    if (exp.linked) {
+                      if (exp.linkedTarget === 'insurance') {
+                        setOpenSection('insurance');
+                      } else {
+                        setActiveTab('household');
+                      }
+                    } else if (rawItem) {
+                      onOpenEditor({ kind: 'expense', personIndex, item: rawItem });
+                    }
+                  }}
+                  className="w-full min-h-[54px] px-3.5 py-2.5 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm font-medium truncate">{exp.name}</span>
+                      {exp.linked && (
+                        <Link2 className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-label="Linked formula" />
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {exp.category && (
+                        <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${catStyle.pill}`}>
+                          {exp.category}
+                        </span>
+                      )}
+                      {exp.account && (
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-500 dark:text-slate-300">
+                          {exp.account}
+                        </span>
+                      )}
+                      {exp.payeeName && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-600 dark:text-violet-300">
+                          → {exp.payeeName}
+                        </span>
+                      )}
+                      {exp.weeklyAmount !== null && (
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 tabular-nums">
+                          {fmtCurrency(exp.weeklyAmount, 0)}/wk
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-bold tabular-nums">
+                      {fmtCurrency(exp.computedAmount)}
+                    </div>
+                    {person.totalIncome > 0 && (
+                      <div className="text-[10px] text-slate-400 tabular-nums">
+                        {fmtPercent(exp.percentOfIncome)}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Detailed Layout: Collapsible Insurance & Yearly Reserves */}
+        {person.layout === 'detailed' && (
+          <aside className="lg:col-span-4 space-y-3">
+            {rawPerson.incomeItems.length > 1 && (
+              <div className="surface-card rounded-3xl p-4 space-y-2">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  Income Sources
+                </div>
+                {rawPerson.incomeItems.map((inc) => (
+                  <button
+                    key={inc.id}
+                    type="button"
+                    onClick={() => onOpenEditor({ kind: 'income', personIndex, item: inc })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between text-xs sm:text-sm cursor-pointer"
+                  >
+                    <span>{inc.name}</span>
+                    <span className="font-semibold tabular-nums flex items-center gap-1.5">
+                      {fmtCurrency(inc.amount)}
+                      <Edit3 className="w-3 h-3 text-slate-400" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {renderCollapsibleSubSection(
+              'insurance',
+              'Auto Insurance Breakdown',
+              `${fmtCurrency(person.totalInsurance)}/mo`,
+              null
+            )}
+            {renderCollapsibleSubSection(
+              'yearlySubscriptions',
+              'Yearly Subscriptions',
+              `${fmtCurrency(person.yearlySubsTotal, 0)}/yr`,
+              person.yearlySubsMonthly
+            )}
+            {renderCollapsibleSubSection(
+              'yearlyBills',
+              'Yearly Bills',
+              `${fmtCurrency(person.yearlyBillsTotal, 0)}/yr`,
+              person.yearlyBillsMonthly
+            )}
+
+            <div className="rounded-2xl bg-sky-500/8 border border-sky-500/20 px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+              <span>
+                Editing Auto Insurance items updates <strong>Total Insurance</strong> and settlements automatically.
+              </span>
+            </div>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -4,17 +4,21 @@ Reviewed December 29, 2026 · `main` at `584286ae93e22716ee1bad3819b079c5079a69d
 
 **15 findings across the app and Sheets bridge.** Three are high priority, nine are medium and three are low. The examples below use synthetic households. They do not establish that any live workbook has these problems.
 
-| Fix first | Reproduced impact | Recommended change |
-| --- | --- | --- |
-| H1 · Payee matching | A single $60 expense produced $120 in reimbursements. | Check the complete label against every recipient before saving. |
-| H2 · Home insurance | Removing a name from one label changed a transfer by $50 with a green balance check. | Require exactly one correctly routed insurance link. |
-| H3 · Empty amount cells | A save succeeded, then every subsequent read failed until the cell format was repaired. | Validate the format of an empty destination before writing. |
+**Status as of December 29, 2026:** All three high-priority findings are complete in the code as of commit `b15e19e`. The nine medium- and three low-priority findings remain open. All 60 local tests pass, including regression coverage for the high-priority fixes. The GitHub Pages workflow for this commit succeeded; the deployment status of the separate Apps Script bridge has not been verified.
 
-Work on H1 and H2 together. The balance check sums opposite sides of the transfers the app already calculated. It can show zero even when a reimbursement is missing or counted twice. For regression tests, assert each recipient and amount independently.
+| High-priority finding | Original reproduced impact | Change |
+| --- | --- | --- |
+| Complete · H1 · Payee matching | A single $60 expense produced $120 in reimbursements. | Checks the complete label against every recipient before saving. |
+| Complete · H2 · Home insurance | Removing a name from one label changed a transfer by $50 with a green balance check. | Requires exactly one correctly routed insurance link. |
+| Complete · H3 · Empty amount cells | A save succeeded, then every subsequent read failed until the cell format was repaired. | Skips empty destinations with incompatible formats. |
+
+H1 and H2 were addressed together. The balance check sums opposite sides of the transfers the app already calculated. It can show zero even when a reimbursement is missing or counted twice. Regression tests assert each recipient and amount independently.
 
 ## High priority
 
-### H1 · Selecting one payee can create two reimbursements
+### H1 · Selecting one payee can create two reimbursements — Complete
+
+**Status.** The editor and bridge reject labels that match multiple recipients, and the app checks snapshots from older bridges before displaying totals. Regression tests cover overlapping names, both name orders and existing ambiguous labels.
 
 **Reproduce.** In the monthly-first fixture, use Chris, Morgan and Christine in that order. Update the corresponding tab names, references and reimbursement labels. In Morgan’s budget, edit Food to Internet, enter $60 and tap **Pay Christine**. Save, then open **Net Settlements**.
 
@@ -24,7 +28,9 @@ Work on H1 and H2 together. The balance check sums opposite sides of the transfe
 
 [Editor](src/components/editors/EditBottomSheet.tsx#L127-L141) · [Calculator](src/engine/calculator.ts#L104-L106) · [Reimbursement totals](src/engine/calculator.ts#L144-L159) · [Bridge](apps-script/Code.gs#L1026-L1034) · [Workbook formulas](apps-script/Code.gs#L525-L530)
 
-### H2 · The bridge accepts missing, duplicated or misdirected home insurance
+### H2 · The bridge accepts missing, duplicated or misdirected home insurance — Complete
+
+**Status.** The bridge requires exactly one linked compact-tab insurance payment routed to the first person. Regression tests cover missing, literal, duplicated and misdirected payments and a premium change.
 
 **Reproduce.** Start with `monthlyFixture()` and $1,200 annual home insurance. On the compact tab, change A5 from `Home Insurance (pay Alex)` to `Home Insurance` while keeping B5 linked to half the monthly premium. Read the budget and compare it with the original.
 
@@ -40,7 +46,9 @@ Work on H1 and H2 together. The balance check sums opposite sides of the transfe
 
 [Workbook contract](apps-script/APPS_SCRIPT_SETUP.md#L17-L19) · [Link recognition](apps-script/Code.gs#L138-L148) · [Snapshot checks](apps-script/Code.gs#L868-L883) · [Adjusted shares](src/engine/calculator.ts#L376-L384)
 
-### H3 · A blank amount cell with an incompatible format can break future reads
+### H3 · A blank amount cell with an incompatible format can break future reads — Complete
+
+**Status.** Incompatible blank amount slots are excluded from both capacity counts and write planning. Regression tests cover date, time, date-time and percentage formats, including rejection when no eligible slot remains.
 
 **Reproduce.** In the older `fixture()`, delete the allowance tab’s row 2 expense, then use `book.formatAllowanceAmount('DATE')` on the now-empty B2. Read again and add a $15 Coffee expense in the Bills category.
 
@@ -154,6 +162,6 @@ In the demo, change Morgan’s income to $2,000. Expenses of $3,005.49 show **15
 | Lost save response | One write committed. **Check previous save** recovered it without a duplicate. |
 | Concurrent change during What-If | The bridge returned `CONFLICT`, performed zero writes and kept the newer $25 value. Refresh disabled the stale draft’s save action. |
 
-The extra checks used temporary harnesses with the [older fixture](tests/bridge.test.mjs#L65-L121), [monthly-first fixture](tests/bridge.test.mjs#L391-L481) and [demo](src/engine/demoData.ts#L268-L293). The existing suite does not include these additional reproductions. The fixture supplies evaluated cells and simulates writes. It does not run Google’s formula engine. The arithmetic above uses the application’s calculator and the stated example inputs.
+The extra checks used temporary harnesses with the [older fixture](tests/bridge.test.mjs#L65-L121), [monthly-first fixture](tests/bridge.test.mjs#L391-L481) and [demo](src/engine/demoData.ts#L268-L293). At the time of the review, the suite did not include these additional reproductions. The fixture supplies evaluated cells and simulates writes. It does not run Google’s formula engine. The arithmetic above uses the application’s calculator and the stated example inputs.
 
-No live workbook, real device key, deployed Apps Script or physical iPhone was used. Only this report was added to the repository. Application fixes and regression tests remain open.
+The original review used no live workbook, real device key, deployed Apps Script or physical iPhone. Its findings and verification results above describe the reviewed commit; the current implementation status is noted at the top of this report.

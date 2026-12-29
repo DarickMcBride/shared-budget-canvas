@@ -74,11 +74,23 @@ it('hides the detailed allowance card when null and supports editing and What-If
   expect(whatIf).toContain('after allowance');
 });
 
-it('searches individual subscriptions without the total and offers all funding accounts', () => {
+it('searches individual broken-out items without any rollup totals and offers source and funding account filters', () => {
   const search = render(SearchFilterModal, { open: true });
+  expect(search).toContain('EV Insurance (Pay Taylor)');
   expect(search).toContain('AI Assistant');
+  expect(search).toContain('Warehouse Club');
+  expect(search).toContain('Sedan Registration');
+  expect(search).toContain('Home Policy Extra');
+  expect(search).not.toContain('Total Insurance');
   expect(search).not.toContain('Total Monthly Subscriptions');
+  expect(search).not.toContain('Yearly Subscriptions (Monthly Eq.)');
+  expect(search).not.toContain('Yearly Bills (Monthly Eq.)');
   expect(search).toContain('Savings Acct');
+  expect(search).toContain('Auto Insurance');
+  expect(search).toContain('Monthly Subs');
+  expect(search).toContain('Yearly Subs');
+  expect(search).toContain('Yearly Bills');
+  expect(search).toContain('$420/yr');
   const item = state.activeDoc.people[0].monthlySubscriptions[0];
   const editor = render(EditBottomSheet, {
     target: { kind: 'subItem', section: 'monthlySubscriptions', sectionLabel: 'Monthly Subscription', personIndex: 0, item },
@@ -87,6 +99,48 @@ it('searches individual subscriptions without the total and offers all funding a
   expect(editor).toContain('Monthly Amount');
   expect(editor).toContain('Savings Account');
   expect(editor).toContain('outside the sheet');
+});
+
+it('breaks out all four rollups under categorized Monthly Expenses with filters while keeping sidebar rollup cards', () => {
+  const detailed = render(PersonBudgetView, { personIndex: 0 });
+  const monthlyStart = detailed.indexOf('Monthly Expenses');
+  const asideStart = detailed.indexOf('<aside');
+  expect(monthlyStart).toBeGreaterThan(-1);
+  expect(asideStart).toBeGreaterThan(monthlyStart);
+
+  const monthlySection = detailed.slice(monthlyStart, asideStart);
+  const sidebarSection = detailed.slice(asideStart);
+
+  // Source filter pills in Monthly Expenses
+  expect(monthlySection).toContain('Filter monthly expenses by source');
+  expect(monthlySection).toContain('Core Monthly');
+  expect(monthlySection).toContain('Auto Insurance');
+  expect(monthlySection).toContain('Monthly Subs');
+  expect(monthlySection).toContain('Yearly Subs');
+  expect(monthlySection).toContain('Yearly Bills');
+
+  // Broken-out individual items with annual badges, and no rollup rows in Monthly Expenses
+  expect(monthlySection).toContain('EV Insurance (Pay Taylor)');
+  expect(monthlySection).toContain('Multi-Car Discount');
+  expect(monthlySection).toContain('AI Assistant');
+  expect(monthlySection).toContain('Streaming Bundle');
+  expect(monthlySection).toContain('Warehouse Club');
+  expect(monthlySection).toContain('Smart Home Cloud');
+  expect(monthlySection).toContain('Home Policy Extra');
+  expect(monthlySection).toContain('Sedan Registration');
+  expect(monthlySection).toContain('SUV Registration');
+  expect(monthlySection).toContain('$420/yr');
+  expect(monthlySection).toContain('$1,150/yr');
+  expect(monthlySection).not.toContain('Total Insurance');
+  expect(monthlySection).not.toContain('Total Monthly Subscriptions');
+  expect(monthlySection).not.toContain('Yearly Subscriptions (Monthly Eq.)');
+  expect(monthlySection).not.toContain('Yearly Bills (Monthly Eq.)');
+
+  // Sidebar rollup cards are preserved alongside Monthly Expenses
+  expect(sidebarSection).toContain('Auto Insurance Breakdown');
+  expect(sidebarSection).toContain('Monthly Subscriptions');
+  expect(sidebarSection).toContain('Yearly Subscriptions');
+  expect(sidebarSection).toContain('Yearly Bills');
 });
 
 it('separates third-person electric and gas from the shared utilities card and formats cents accurately', () => {

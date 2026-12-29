@@ -135,7 +135,7 @@ export const CategoryCharts: React.FC<CategoryChartsProps> = ({
                   <div
                     className="h-full rounded-full transition-all duration-300"
                     style={{
-                      width: `${Math.max(2, cat.percentOfExpenses * 100)}%`,
+                      width: `${Math.max(2, Math.min(100, Math.max(0, cat.percentOfExpenses) * 100))}%`,
                       backgroundColor: style.hex,
                     }}
                   />

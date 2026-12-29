@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeBudget } from './calculator';
+import { categorizeSubItem, resolveCategoryName } from './categorizer';
 import { createDemoBudget, createPreparedDemoBudget } from './demoData';
 import { buildSandboxDiff } from './sandboxDiff';
 
@@ -231,5 +232,147 @@ describe('monthly-first workbook calculations', () => {
     expect(next.settlements.netP3ToP1 - base.settlements.netP3ToP1).toBeCloseTo(10);
     expect(next.shared.shares[2].total - base.shared.shares[2].total).toBe(10);
     expect(next.people[0].totalExpenses).toBe(base.people[0].totalExpenses);
+  });
+});
+
+describe('breakdown categorization and monthly expense breakout', () => {
+  const stdCategories = [
+    'Housing',
+    'Transportation',
+    'Personal & Leisure',
+    'Insurance',
+    'Bills & Services',
+    'Subscriptions',
+    'Food',
+    'Debt',
+  ];
+
+  it('categorizes auto insurance, registrations, FSD, and other breakdown items accurately without false positives', () => {
+    expect(categorizeSubItem('EV Insurance (Pay Taylor)', 'insurance', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('Sedan Insurance (Pay Taylor)', 'insurance', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('Multi-Car Discount', 'insurance', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('Policy', 'insurance', stdCategories)).toBe('Transportation');
+
+    expect(categorizeSubItem('Sedan Registration', 'yearlyBills', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('SUV Registration', 'yearlyBills', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('DMV Registration', 'yearlyBills', stdCategories)).toBe('Transportation');
+
+    expect(categorizeSubItem('Full-Self Driving', 'monthlySubscriptions', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('Tesla FSD', 'monthlySubscriptions', stdCategories)).toBe('Transportation');
+    expect(categorizeSubItem('Full Self-Driving Sub', 'monthlySubscriptions', stdCategories)).toBe('Transportation');
+
+    expect(categorizeSubItem('Home Policy Extra', 'yearlyBills', stdCategories)).toBe('Housing');
+    expect(categorizeSubItem('Home Insurance', 'insurance', stdCategories)).toBe('Housing');
+    expect(categorizeSubItem('Smart Home Cloud', 'yearlySubscriptions', stdCategories)).toBe('Housing');
+    expect(categorizeSubItem('Ring Protect', 'yearlySubscriptions', stdCategories)).toBe('Housing');
+
+    expect(categorizeSubItem('Umbrella Insurance', 'yearlyBills', stdCategories)).toBe('Insurance');
+    expect(categorizeSubItem('Life Insurance', 'insurance', stdCategories)).toBe('Insurance');
+    expect(categorizeSubItem('Pet Insurance', 'monthlySubscriptions', stdCategories)).toBe('Insurance');
+
+    expect(categorizeSubItem('AI Assistant', 'monthlySubscriptions', stdCategories)).toBe('Subscriptions');
+    expect(categorizeSubItem('Streaming Bundle', 'monthlySubscriptions', stdCategories)).toBe('Subscriptions');
+    expect(categorizeSubItem('Warehouse Club', 'yearlySubscriptions', stdCategories)).toBe('Subscriptions');
+    expect(categorizeSubItem('Cloud Storage', 'yearlySubscriptions', stdCategories)).toBe('Subscriptions');
+    expect(categorizeSubItem('Prime Video', 'yearlySubscriptions', stdCategories)).toBe('Subscriptions');
+
+    expect(categorizeSubItem('Coffee', 'monthlySubscriptions', stdCategories)).toBe('Food');
+    expect(categorizeSubItem('Instacart', 'yearlySubscriptions', stdCategories)).toBe('Food');
+    expect(categorizeSubItem('Home Chef', 'monthlySubscriptions', stdCategories)).toBe('Food');
+
+    expect(categorizeSubItem('Gym', 'monthlySubscriptions', stdCategories)).toBe('Personal & Leisure');
+    expect(categorizeSubItem('Oura Ring', 'monthlySubscriptions', stdCategories)).toBe('Personal & Leisure');
+    expect(categorizeSubItem('Xbox Game Pass', 'monthlySubscriptions', stdCategories)).toBe('Personal & Leisure');
+
+    expect(categorizeSubItem('CPA Tax Prep', 'yearlyBills', stdCategories)).toBe('Bills & Services');
+    expect(categorizeSubItem('Trash (Auto Pay)', 'yearlyBills', stdCategories)).toBe('Bills & Services');
+    expect(categorizeSubItem('Misc Annual Bill', 'yearlyBills', stdCategories)).toBe('Bills & Services');
+
+    expect(resolveCategoryName('Transportation', ['Housing', 'Auto & Transport'])).toBe('Auto & Transport');
+    expect(categorizeSubItem('Full-Self Driving', 'monthlySubscriptions', ['Housing', 'Auto & Transport'])).toBe(
+      'Auto & Transport'
+    );
+  });
+
+  it('breaks out all four rollups in monthly-first mode and rolls accurate categories into Spending by Category', () => {
+    const doc = createDemoBudget();
+    doc.people[0].expenses.forEach((e) => {
+      if (e.linkedTarget === 'yearlyBills' || e.linkedTarget === 'yearlySubscriptions' || e.linkedTarget === 'insurance') {
+        e.chargeDate = 'See Below';
+      }
+    });
+    doc.people[0].monthlySubscriptions.push({
+      id: 'sub-fsd',
+      row: 42,
+      name: 'Full-Self Driving',
+      amount: 99,
+      account: 'Savings',
+    });
+    const p0 = computeBudget(doc).people[0];
+
+    const names = p0.monthlyExpenses.map((e) => e.name);
+    expect(names).not.toContain('Total Insurance');
+    expect(names).not.toContain('Total Monthly Subscriptions');
+    expect(names).not.toContain('Yearly Subscriptions (Monthly Eq.)');
+    expect(names).not.toContain('Yearly Bills (Monthly Eq.)');
+
+    expect(names).toContain('EV Insurance (Pay Taylor)');
+    expect(names).toContain('Multi-Car Discount');
+    expect(names).toContain('AI Assistant');
+    expect(names).toContain('Full-Self Driving');
+    expect(names).toContain('Warehouse Club');
+    expect(names).toContain('Smart Home Cloud');
+    expect(names).toContain('Home Policy Extra');
+    expect(names).toContain('Sedan Registration');
+    expect(names).toContain('SUV Registration');
+
+    const sedanReg = p0.monthlyExpenses.find((e) => e.name === 'Sedan Registration')!;
+    expect(sedanReg.source).toBe('yearlyBills');
+    expect(sedanReg.category).toBe('Transportation');
+    expect(sedanReg.annualAmount).toBe(420);
+    expect(sedanReg.computedAmount).toBeCloseTo(420 / 12, 6);
+    expect(sedanReg.chargeDate).toBeUndefined();
+
+    const homePolicy = p0.monthlyExpenses.find((e) => e.name === 'Home Policy Extra')!;
+    expect(homePolicy.source).toBe('yearlyBills');
+    expect(homePolicy.category).toBe('Housing');
+    expect(homePolicy.annualAmount).toBe(1150);
+    expect(homePolicy.computedAmount).toBeCloseTo(1150 / 12, 6);
+
+    const fsd = p0.monthlyExpenses.find((e) => e.name === 'Full-Self Driving')!;
+    expect(fsd.source).toBe('monthlySubscriptions');
+    expect(fsd.category).toBe('Transportation');
+    expect(fsd.computedAmount).toBe(99);
+
+    const insuranceEntries = p0.monthlyExpenses.filter((e) => e.source === 'insurance');
+    expect(insuranceEntries).toHaveLength(3);
+    expect(insuranceEntries.every((e) => e.payeeName === 'Taylor' && e.category === 'Transportation')).toBe(true);
+
+    const sumMonthly = p0.monthlyExpenses.reduce((acc, e) => acc + e.computedAmount, 0);
+    const sumCategories = p0.categoryBreakdown.reduce((acc, c) => acc + c.amount, 0);
+    expect(sumMonthly).toBeCloseTo(p0.totalExpenses, 6);
+    expect(sumCategories).toBeCloseTo(p0.totalExpenses, 6);
+
+    // Transportation includes EV(640) + Sedan(480) + Auto Ins(240) + Regs(1000/12) + FSD(99)
+    const transport = p0.categoryBreakdown.find((c) => c.category === 'Transportation')!;
+    expect(transport.amount).toBeCloseTo(640 + 480 + 240 + (420 + 580) / 12 + 99, 6);
+
+    // Housing includes Mortgage(665.5) + Taxes(400) + Utilities(91) + Extra(550) + Home Policy(1150/12) + Smart Home(65/12)
+    const housing = p0.categoryBreakdown.find((c) => c.category === 'Housing')!;
+    expect(housing.amount).toBeCloseTo(665.5 + 400 + 91 + 550 + (1150 + 65) / 12, 6);
+
+    // Empty $0 Insurance category is excluded from categoryBreakdown
+    expect(p0.categoryBreakdown.find((c) => c.category === 'Insurance')).toBeUndefined();
+  });
+
+  it('breaks out only insurance in the legacy prepared layout without double-counting yearly reserves', () => {
+    const doc = createPreparedDemoBudget();
+    const p0 = computeBudget(doc).people[0];
+    expect(p0.monthlyExpenses.some((e) => e.name === 'Total Insurance')).toBe(false);
+    expect(p0.monthlyExpenses.filter((e) => e.source === 'insurance')).toHaveLength(3);
+    expect(p0.monthlyExpenses.filter((e) => e.source === 'yearlyBills')).toHaveLength(0);
+    expect(p0.monthlyExpenses.filter((e) => e.source === 'yearlySubscriptions')).toHaveLength(0);
+    const sumMonthly = p0.monthlyExpenses.reduce((acc, e) => acc + e.computedAmount, 0);
+    expect(sumMonthly).toBeCloseTo(p0.totalExpenses, 6);
   });
 });

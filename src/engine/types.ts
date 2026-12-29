@@ -86,6 +86,27 @@ export interface ComputedExpense extends ExpenseItem {
   payeeName: string | null;
 }
 
+export type ExpenseSource = 'monthly' | SubSectionType;
+
+export interface MonthlyExpenseEntry {
+  id: string;
+  name: string;
+  computedAmount: number;
+  percentOfIncome: number;
+  category: string | null;
+  account: AccountType | null;
+  chargeDate?: string;
+  payeeName: string | null;
+  weeklyAmount: number | null;
+  annualAmount: number | null;
+  linked: boolean;
+  linkedTarget: LinkedTarget;
+  source: ExpenseSource;
+  excludedFromTransfers?: boolean;
+  rawExpense?: ExpenseItem;
+  rawSubItem?: SubItem;
+}
+
 export interface ComputedPersonBudget {
   index: number;
   name: string;
@@ -112,6 +133,7 @@ export interface ComputedPersonBudget {
   yearlyBillsMonthly: number;
   owedByTarget: Record<string, number>;
   expenses: ComputedExpense[];
+  monthlyExpenses: MonthlyExpenseEntry[];
   categoryBreakdown: CategoryBreakdown[];
 }
 

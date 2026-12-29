@@ -7,6 +7,10 @@ export function fmtCurrency(val: number, decimals = 2): string {
   return val < -0.004 ? `-$${formatted}` : `$${formatted}`;
 }
 
+export function fmtWholeOrCents(val: number): string {
+  return fmtCurrency(val, Math.abs(val - Math.round(val)) < 0.005 ? 0 : 2);
+}
+
 export function fmtSignedCurrency(val: number, decimals = 2): string {
   if (Math.abs(val) < 0.005) return '$0.00';
   const sign = val > 0 ? '+' : '-';

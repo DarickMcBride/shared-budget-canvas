@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import type { AccountType, ComputedExpense, SubItem } from '../../engine/types';
+import { EXPENSE_SOURCE_META, EXPENSE_SOURCE_ORDER } from '../../engine/categorizer';
+import type { AccountType, ExpenseSource, MonthlyExpenseEntry } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
 import { ModalSheet } from '../layout/ModalSheet';
-import { fmtCurrency, getCategoryStyle, PERSON_ACCENTS } from '../../utils/format';
+import { fmtCurrency, fmtWholeOrCents, getCategoryStyle, PERSON_ACCENTS } from '../../utils/format';
 import type { EditorTarget } from '../editors/EditBottomSheet';
 
 interface SearchFilterModalProps {
@@ -15,8 +16,7 @@ interface SearchFilterModalProps {
 interface SearchRow {
   personIndex: number;
   personName: string;
-  expense: ComputedExpense;
-  subscription?: SubItem;
+  expense: MonthlyExpenseEntry;
 }
 
 export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
@@ -30,25 +30,24 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
   const [accountFilter, setAccountFilter] = useState<AccountType | null>(null);
   const [payeeFilter, setPayeeFilter] = useState<string | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<ExpenseSource | null>(null);
 
   const allRows = useMemo<SearchRow[]>(() => {
-    if (!activeComputed || !activeDoc) return [];
+    if (!activeComputed) return [];
     const rows: SearchRow[] = [];
     activeComputed.people.forEach((p) => {
-      p.expenses.forEach((exp) => {
-        if (exp.linkedTarget === 'monthlySubscriptions') {
-          // Replace the rollup with its components so filtered totals count it once.
-          for (const subscription of activeDoc.people[p.index].monthlySubscriptions) {
-            rows.push({
-              personIndex: p.index, personName: p.name, subscription,
-              expense: { ...exp, ...subscription, account: subscription.account ?? null, computedAmount: subscription.amount },
-            });
-          }
-        } else rows.push({ personIndex: p.index, personName: p.name, expense: exp });
+      p.monthlyExpenses.forEach((exp) => {
+        rows.push({ personIndex: p.index, personName: p.name, expense: exp });
       });
     });
     return rows;
-  }, [activeComputed, activeDoc]);
+  }, [activeComputed]);
+
+  const availableSources = useMemo(
+    () => EXPENSE_SOURCE_ORDER.filter((src) => allRows.some((r) => r.expense.source === src)),
+    [allRows]
+  );
+  const hasBrokenOutSources = availableSources.some((src) => src !== 'monthly');
 
   const allCategories = useMemo(() => {
     const s = new Set<string>();
@@ -65,17 +64,24 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
       if (categoryFilter && r.expense.category !== categoryFilter) return false;
       if (accountFilter && r.expense.account !== accountFilter) return false;
       if (payeeFilter && r.expense.payeeName !== payeeFilter) return false;
-      if (
-        q &&
-        !r.expense.name.toLowerCase().includes(q) &&
-        !(r.expense.category || '').toLowerCase().includes(q) &&
-        !r.personName.toLowerCase().includes(q)
-      ) {
-        return false;
+      if (sourceFilter && r.expense.source !== sourceFilter) return false;
+      if (q) {
+        const sourceMeta = EXPENSE_SOURCE_META[r.expense.source];
+        const matchesSource =
+          sourceMeta.label.toLowerCase().includes(q) ||
+          (sourceMeta.badge || '').toLowerCase().includes(q);
+        if (
+          !r.expense.name.toLowerCase().includes(q) &&
+          !(r.expense.category || '').toLowerCase().includes(q) &&
+          !r.personName.toLowerCase().includes(q) &&
+          !matchesSource
+        ) {
+          return false;
+        }
       }
       return true;
     });
-  }, [allRows, query, personFilter, categoryFilter, accountFilter, payeeFilter]);
+  }, [allRows, query, personFilter, categoryFilter, accountFilter, payeeFilter, sourceFilter]);
 
   const filteredTotal = useMemo(
     () => filtered.reduce((acc, r) => acc + r.expense.computedAmount, 0),
@@ -89,7 +95,8 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
     personFilter !== null ||
     categoryFilter !== null ||
     accountFilter !== null ||
-    payeeFilter !== null;
+    payeeFilter !== null ||
+    sourceFilter !== null;
 
   return (
     <ModalSheet titleId="search-title" onClose={onClose}
@@ -183,6 +190,25 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
               </button>
             ))}
           </div>
+
+          {hasBrokenOutSources && (
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+              {availableSources.map((src) => (
+                <button
+                  key={src}
+                  type="button"
+                  onClick={() => setSourceFilter(sourceFilter === src ? null : src)}
+                  className={`shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+                    sourceFilter === src
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300 ring-1 ring-amber-500/40'
+                      : 'surface-elevated text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {EXPENSE_SOURCE_META[src].label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Summary strip */}
@@ -202,6 +228,7 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
                 setCategoryFilter(null);
                 setAccountFilter(null);
                 setPayeeFilter(null);
+                setSourceFilter(null);
               }}
               className="text-sky-500 dark:text-sky-400 font-medium cursor-pointer"
             >
@@ -215,25 +242,29 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
           {filtered.map((row) => {
             const accent = PERSON_ACCENTS[row.personIndex] || PERSON_ACCENTS[0];
             const catStyle = getCategoryStyle(row.expense.category);
+            const sourceMeta = EXPENSE_SOURCE_META[row.expense.source];
             return (
               <button
-                key={`${row.personIndex}-${row.expense.id}`}
+                key={`${row.personIndex}-${row.expense.source}-${row.expense.id}`}
                 type="button"
                 onClick={() => {
                   onClose();
-                  if (row.subscription) {
-                    onSelectEdit({ kind: 'subItem', section: 'monthlySubscriptions', item: row.subscription,
-                      personIndex: row.personIndex, sectionLabel: 'Monthly Subscription' });
+                  if (row.expense.rawSubItem && row.expense.source !== 'monthly') {
+                    onSelectEdit({
+                      kind: 'subItem',
+                      section: row.expense.source,
+                      item: row.expense.rawSubItem,
+                      personIndex: row.personIndex,
+                      sectionLabel: sourceMeta.sectionLabel,
+                    });
                   } else if (row.expense.linked) {
-                    const local = ['insurance', 'yearlyBills', 'yearlySubscriptions'].includes(row.expense.linkedTarget ?? '');
-                    setActiveTab(local ? '0' : 'household');
-                  } else {
-                    const rawItem = activeDoc.people[row.personIndex].expenses.find(
-                      (e) => e.id === row.expense.id
-                    );
-                    if (rawItem) {
-                      onSelectEdit({ kind: 'expense', personIndex: row.personIndex, item: rawItem });
-                    }
+                    setActiveTab('household');
+                  } else if (row.expense.rawExpense) {
+                    onSelectEdit({
+                      kind: 'expense',
+                      personIndex: row.personIndex,
+                      item: row.expense.rawExpense,
+                    });
                   }
                 }}
                 className="w-full text-left px-3.5 py-2.5 rounded-2xl surface-elevated hover:border-sky-500/35 flex items-center justify-between gap-3 transition cursor-pointer"
@@ -249,20 +280,39 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
                         {row.expense.category}
                       </span>
                     )}
+                    {sourceMeta.badge && (
+                      <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${sourceMeta.pill}`}>
+                        {sourceMeta.badge}
+                      </span>
+                    )}
                     {row.expense.account && (
                       <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-500 dark:text-slate-300">
                         {row.expense.account}
                       </span>
                     )}
+                    {row.expense.payeeName && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-600 dark:text-violet-300">
+                        → {row.expense.payeeName}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-sm font-bold tabular-nums">
+                  <div
+                    className={`text-sm font-bold tabular-nums ${
+                      row.expense.computedAmount < 0 ? 'text-emerald-500 dark:text-emerald-400' : ''
+                    }`}
+                  >
                     {fmtCurrency(row.expense.computedAmount)}
                   </div>
                   {row.expense.weeklyAmount !== null && (
                     <div className="text-[10px] text-slate-400 tabular-nums">
                       {fmtCurrency(row.expense.weeklyAmount, 0)}/wk
+                    </div>
+                  )}
+                  {row.expense.annualAmount !== null && (
+                    <div className="text-[10px] text-slate-400 tabular-nums">
+                      {fmtWholeOrCents(row.expense.annualAmount)}/yr
                     </div>
                   )}
                 </div>

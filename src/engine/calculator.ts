@@ -1,3 +1,4 @@
+import { categorizeSubItem } from './categorizer';
 import type {
   AccountType,
   BudgetDocument,
@@ -5,6 +6,7 @@ import type {
   ComputedBudget,
   ComputedExpense,
   ComputedPersonBudget,
+  MonthlyExpenseEntry,
   NetTransfer,
   PersonSharedShare,
 } from './types';
@@ -157,17 +159,132 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
       owedByTarget[target.name] = total;
     }
 
-    // Category breakdown
+    // Break out linked breakdown rollups into individual monthly-cost entries.
+    const monthlyExpenses: MonthlyExpenseEntry[] = [];
+    computedExpenses.forEach((exp, expIndex) => {
+      if (exp.linked && exp.linkedTarget === 'insurance') {
+        for (const item of person.insuranceItems) {
+          monthlyExpenses.push({
+            id: item.id,
+            name: item.name,
+            computedAmount: item.amount,
+            percentOfIncome: totalIncome > 0 ? item.amount / totalIncome : 0,
+            category: person.layout === 'compact' ? null : categorizeSubItem(item.name, 'insurance', person.categories),
+            account: exp.account,
+            chargeDate: item.chargeDate,
+            payeeName: person.layout === 'detailed' ? (doc.people[2]?.name ?? null) : null,
+            weeklyAmount: null,
+            annualAmount: null,
+            linked: false,
+            linkedTarget: 'insurance',
+            source: 'insurance',
+            rawSubItem: item,
+          });
+        }
+      } else if (exp.linked && exp.linkedTarget === 'monthlySubscriptions') {
+        for (const item of person.monthlySubscriptions) {
+          monthlyExpenses.push({
+            id: item.id,
+            name: item.name,
+            computedAmount: item.amount,
+            percentOfIncome: totalIncome > 0 ? item.amount / totalIncome : 0,
+            category:
+              person.layout === 'compact'
+                ? null
+                : categorizeSubItem(item.name, 'monthlySubscriptions', person.categories),
+            account: item.account ?? null,
+            chargeDate: item.chargeDate,
+            payeeName: null,
+            weeklyAmount: null,
+            annualAmount: null,
+            linked: false,
+            linkedTarget: 'monthlySubscriptions',
+            source: 'monthlySubscriptions',
+            excludedFromTransfers: !!item.excludedFromTransfers,
+            rawSubItem: item,
+          });
+        }
+      } else if (exp.linked && exp.linkedTarget === 'yearlySubscriptions') {
+        for (const item of person.yearlySubscriptions) {
+          const monthlyAmt = item.amount / 12;
+          monthlyExpenses.push({
+            id: item.id,
+            name: item.name,
+            computedAmount: monthlyAmt,
+            percentOfIncome: totalIncome > 0 ? monthlyAmt / totalIncome : 0,
+            category:
+              person.layout === 'compact'
+                ? null
+                : categorizeSubItem(item.name, 'yearlySubscriptions', person.categories),
+            account: exp.account,
+            chargeDate: item.chargeDate,
+            payeeName: null,
+            weeklyAmount: null,
+            annualAmount: item.amount,
+            linked: false,
+            linkedTarget: 'yearlySubscriptions',
+            source: 'yearlySubscriptions',
+            rawSubItem: item,
+          });
+        }
+      } else if (exp.linked && exp.linkedTarget === 'yearlyBills') {
+        for (const item of person.yearlyBills) {
+          const monthlyAmt = item.amount / 12;
+          monthlyExpenses.push({
+            id: item.id,
+            name: item.name,
+            computedAmount: monthlyAmt,
+            percentOfIncome: totalIncome > 0 ? monthlyAmt / totalIncome : 0,
+            category:
+              person.layout === 'compact'
+                ? null
+                : categorizeSubItem(item.name, 'yearlyBills', person.categories),
+            account: exp.account,
+            chargeDate: item.chargeDate,
+            payeeName: null,
+            weeklyAmount: null,
+            annualAmount: item.amount,
+            linked: false,
+            linkedTarget: 'yearlyBills',
+            source: 'yearlyBills',
+            rawSubItem: item,
+          });
+        }
+      } else {
+        monthlyExpenses.push({
+          id: exp.id,
+          name: exp.name,
+          computedAmount: exp.computedAmount,
+          percentOfIncome: exp.percentOfIncome,
+          category: exp.category,
+          account: exp.account,
+          chargeDate: exp.chargeDate,
+          payeeName: exp.payeeName,
+          weeklyAmount: exp.weeklyAmount,
+          annualAmount: null,
+          linked: exp.linked,
+          linkedTarget: exp.linkedTarget,
+          source: 'monthly',
+          rawExpense: person.expenses[expIndex],
+        });
+      }
+    });
+
+    // Category breakdown computed from broken-out monthly expenses
     const catMap = new Map<string, number>();
+    const catCount = new Map<string, number>();
     for (const cat of person.categories) {
       catMap.set(cat, 0);
+      catCount.set(cat, 0);
     }
-    for (const exp of computedExpenses) {
+    for (const exp of monthlyExpenses) {
       if (!exp.category) continue;
       catMap.set(exp.category, (catMap.get(exp.category) || 0) + exp.computedAmount);
+      catCount.set(exp.category, (catCount.get(exp.category) || 0) + 1);
     }
     const catSumTotal = sum(Array.from(catMap.values()));
     const categoryBreakdown: CategoryBreakdown[] = Array.from(catMap.entries())
+      .filter(([category, amount]) => (catCount.get(category) ?? 0) > 0 || Math.abs(amount) > 0.0001)
       .map(([category, amount]) => ({
         category,
         amount,
@@ -201,6 +318,7 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
       yearlyBillsMonthly,
       owedByTarget,
       expenses: computedExpenses,
+      monthlyExpenses,
       categoryBreakdown,
     };
   });

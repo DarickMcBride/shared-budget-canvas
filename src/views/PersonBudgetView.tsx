@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -10,9 +10,10 @@ import {
 } from 'lucide-react';
 import { CategoryCharts } from '../components/charts/CategoryCharts';
 import type { EditorTarget } from '../components/editors/EditBottomSheet';
-import type { SubSectionType } from '../engine/types';
+import { categorizeSubItem, EXPENSE_SOURCE_META, EXPENSE_SOURCE_ORDER } from '../engine/categorizer';
+import type { ExpenseSource, MonthlyExpenseEntry, SubSectionType } from '../engine/types';
 import { useBudget } from '../store/budgetStore';
-import { fmtCurrency, fmtPercent, getCategoryStyle, PERSON_ACCENTS } from '../utils/format';
+import { fmtCurrency, fmtPercent, fmtWholeOrCents, getCategoryStyle, PERSON_ACCENTS } from '../utils/format';
 
 interface PersonBudgetViewProps {
   personIndex: number;
@@ -26,15 +27,8 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
   const { activeDoc, activeComputed, setActiveTab } = useBudget();
   const [cadence, setCadence] = useState<'monthly' | 'weekly' | 'biweekly'>('monthly');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [selectedSource, setSelectedSource] = useState<ExpenseSource | 'all'>('all');
   const [openSection, setOpenSection] = useState<SubSectionType | null>('insurance');
-
-  const [scrollTo, setScrollTo] = useState<SubSectionType | null>(null);
-  useEffect(() => {
-    if (scrollTo) {
-      document.getElementById(scrollTo)?.scrollIntoView({ block: 'nearest' });
-      setScrollTo(null);
-    }
-  }, [scrollTo]);
 
   if (!activeDoc || !activeComputed) return null;
   const rawPerson = activeDoc.people[personIndex];
@@ -47,9 +41,51 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
     return count !== undefined && count <= items.filter((item) => item.row < 0).length;
   };
   const accent = PERSON_ACCENTS[personIndex] || PERSON_ACCENTS[0];
-  const filteredExpenses = selectedCategory
-    ? person.expenses.filter((e) => e.category === selectedCategory)
-    : person.expenses;
+
+  const availableSources = EXPENSE_SOURCE_ORDER.filter((src) =>
+    person.monthlyExpenses.some((e) => e.source === src)
+  );
+  const hasBrokenOutSources = availableSources.some((src) => src !== 'monthly');
+  const activeSource: ExpenseSource | 'all' =
+    selectedSource === 'all' || availableSources.includes(selectedSource) ? selectedSource : 'all';
+
+  const categoryScopedExpenses = selectedCategory
+    ? person.monthlyExpenses.filter((e) => e.category === selectedCategory)
+    : person.monthlyExpenses;
+  const filteredExpenses =
+    activeSource === 'all'
+      ? categoryScopedExpenses
+      : categoryScopedExpenses.filter((e) => e.source === activeSource);
+  const filteredTotal = filteredExpenses.reduce((acc, e) => acc + e.computedAmount, 0);
+  const isFiltered = selectedCategory !== null || activeSource !== 'all';
+
+  const addTargetSection: SubSectionType | 'expenses' =
+    activeSource === 'all' || activeSource === 'monthly' ? 'expenses' : activeSource;
+  const addTargetItems =
+    addTargetSection === 'expenses'
+      ? rawPerson.expenses
+      : addTargetSection === 'insurance'
+      ? rawPerson.insuranceItems
+      : rawPerson[addTargetSection];
+  const addTargetFull = full(addTargetSection, addTargetItems);
+
+  const groupedExpenses = (() => {
+    if (person.layout === 'compact') return null;
+    const groups = new Map<string, MonthlyExpenseEntry[]>();
+    for (const exp of filteredExpenses) {
+      const key = exp.category ?? 'Uncategorized';
+      const list = groups.get(key);
+      if (list) list.push(exp);
+      else groups.set(key, [exp]);
+    }
+    return Array.from(groups.entries())
+      .map(([category, items]) => {
+        const sorted = [...items].sort((a, b) => b.computedAmount - a.computedAmount);
+        const total = sorted.reduce((acc, item) => acc + item.computedAmount, 0);
+        return { category, items: sorted, total };
+      })
+      .sort((a, b) => b.total - a.total);
+  })();
 
   const leftOverDisplay =
     cadence === 'monthly'
@@ -130,7 +166,14 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                 <span className="min-w-0 text-left">
                   <span className="block break-words text-slate-700 dark:text-slate-200">{item.name}</span>
                   <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                    {[item.account, item.chargeDate, monthlyEquiv !== null && fmtCurrency(item.amount / 12) + '/mo'].filter(Boolean).join(' · ')}
+                    {[
+                      categorizeSubItem(item.name, section, rawPerson.categories),
+                      item.account,
+                      item.chargeDate,
+                      monthlyEquiv !== null && fmtCurrency(item.amount / 12) + '/mo',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </span>
                 </span>
                 <span
@@ -378,44 +421,240 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
           } surface-card rounded-3xl p-4 sm:p-5 space-y-3`}
         >
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold tracking-tight">
-                Monthly Expenses
-                {selectedCategory ? ` · ${selectedCategory}` : ''}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {filteredExpenses.length} items · {full('expenses', rawPerson.expenses) ? 'Add a blank row in Sheets for new expenses' : 'Tap an item to edit'}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold tracking-tight">
+                  Monthly Expenses
+                  {selectedCategory ? ` · ${selectedCategory}` : ''}
+                  {activeSource !== 'all' ? ` · ${EXPENSE_SOURCE_META[activeSource].label}` : ''}
+                </h3>
+                {isFiltered && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory(null);
+                      setSelectedSource('all');
+                    }}
+                    className="text-xs font-medium text-sky-500 dark:text-sky-400 px-2 py-0.5 rounded-lg hover:bg-sky-500/10 cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {filteredExpenses.length} {filteredExpenses.length === 1 ? 'item' : 'items'}
+                {isFiltered ? ` · ${fmtCurrency(filteredTotal)}/mo` : ''}
+                {' · '}
+                {addTargetFull
+                  ? addTargetSection === 'expenses'
+                    ? 'Add a blank row in Sheets for new expenses'
+                    : 'Section full in Sheets'
+                  : 'Tap an item to edit'}
               </p>
             </div>
-            {!full('expenses', rawPerson.expenses) && <button
-              type="button"
-              onClick={() => onOpenEditor({ kind: 'addExpense', personIndex })}
-              className="min-h-[38px] px-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> Add
-            </button>}
+            {!addTargetFull && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (addTargetSection === 'expenses') {
+                    onOpenEditor({ kind: 'addExpense', personIndex });
+                  } else {
+                    onOpenEditor({
+                      kind: 'addSubItem',
+                      personIndex,
+                      section: addTargetSection,
+                      sectionLabel: EXPENSE_SOURCE_META[addTargetSection].sectionLabel,
+                    });
+                  }
+                }}
+                className="min-h-[38px] px-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Add
+              </button>
+            )}
           </div>
 
-          <div className="space-y-1.5">
-            {filteredExpenses.map((exp) => {
-              const catStyle = getCategoryStyle(exp.category);
-              const rawItem = rawPerson.expenses.find((x) => x.id === exp.id);
-              return (
+          {hasBrokenOutSources && (
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5" role="group" aria-label="Filter monthly expenses by source">
+              <button
+                type="button"
+                aria-pressed={activeSource === 'all'}
+                onClick={() => setSelectedSource('all')}
+                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer tabular-nums ${
+                  activeSource === 'all'
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'surface-elevated text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                All ({categoryScopedExpenses.length})
+              </button>
+              {availableSources.map((src) => {
+                const count = categoryScopedExpenses.filter((e) => e.source === src).length;
+                const isSelected = activeSource === src;
+                return (
+                  <button
+                    key={src}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedSource(isSelected ? 'all' : src)}
+                    className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer tabular-nums ${
+                      isSelected
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'surface-elevated text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {EXPENSE_SOURCE_META[src].label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {filteredExpenses.length === 0 ? (
+            <div className="py-8 text-center space-y-2">
+              <p className="text-sm text-slate-500 dark:text-slate-400">No expenses match this filter.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory(null);
+                  setSelectedSource('all');
+                }}
+                className="text-xs font-semibold text-sky-500 dark:text-sky-400 px-3 py-1.5 rounded-xl hover:bg-sky-500/10 cursor-pointer"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : groupedExpenses ? (
+            <div className="space-y-4">
+              {groupedExpenses.map((group) => {
+                const groupStyle = getCategoryStyle(group.category);
+                return (
+                  <div key={group.category} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: groupStyle.hex }}
+                        />
+                        <span className="text-xs font-semibold tracking-tight truncate">
+                          {group.category}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                          {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                        </span>
+                      </div>
+                      <span className="text-xs font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                        {fmtCurrency(group.total)}/mo
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {group.items.map((exp) => {
+                        const catStyle = getCategoryStyle(exp.category);
+                        const sourceMeta = EXPENSE_SOURCE_META[exp.source];
+                        return (
+                          <button
+                            key={`${exp.source}-${exp.id}`}
+                            type="button"
+                            onClick={() => {
+                              if (exp.rawSubItem && exp.source !== 'monthly') {
+                                onOpenEditor({
+                                  kind: 'subItem',
+                                  personIndex,
+                                  section: exp.source,
+                                  item: exp.rawSubItem,
+                                  sectionLabel: sourceMeta.sectionLabel,
+                                });
+                              } else if (exp.linked) {
+                                setActiveTab('household');
+                              } else if (exp.rawExpense) {
+                                onOpenEditor({ kind: 'expense', personIndex, item: exp.rawExpense });
+                              }
+                            }}
+                            className="w-full min-h-[54px] px-3.5 py-2.5 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-sm font-medium truncate">{exp.name}</span>
+                                {exp.linked && (
+                                  <Link2 className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-label="Linked formula" />
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {exp.chargeDate && (
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {exp.chargeDate}
+                                  </span>
+                                )}
+                                {exp.category && (
+                                  <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${catStyle.pill}`}>
+                                    {exp.category}
+                                  </span>
+                                )}
+                                {sourceMeta.badge && (
+                                  <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${sourceMeta.pill}`}>
+                                    {sourceMeta.badge}
+                                  </span>
+                                )}
+                                {exp.account && (
+                                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-500 dark:text-slate-300">
+                                    {exp.account}
+                                  </span>
+                                )}
+                                {exp.payeeName && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-600 dark:text-violet-300">
+                                    → {exp.payeeName}
+                                  </span>
+                                )}
+                                {exp.weeklyAmount !== null && (
+                                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 tabular-nums">
+                                    {fmtCurrency(exp.weeklyAmount, 0)}/wk
+                                  </span>
+                                )}
+                                {exp.annualAmount !== null && (
+                                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 tabular-nums">
+                                    {fmtWholeOrCents(exp.annualAmount)}/yr
+                                  </span>
+                                )}
+                                {exp.excludedFromTransfers && (
+                                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                    Outside transfers
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div
+                                className={`text-sm font-bold tabular-nums ${
+                                  exp.computedAmount < 0 ? 'text-emerald-500 dark:text-emerald-400' : ''
+                                }`}
+                              >
+                                {fmtCurrency(exp.computedAmount)}
+                              </div>
+                              {person.totalIncome > 0 && (
+                                <div className="text-[10px] text-slate-400 tabular-nums">
+                                  {fmtPercent(exp.percentOfIncome)}
+                                </div>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {filteredExpenses.map((exp) => (
                 <button
-                  key={exp.id}
+                  key={`${exp.source}-${exp.id}`}
                   type="button"
                   onClick={() => {
                     if (exp.linked) {
-                      const section = exp.linkedTarget;
-                      if (section === 'insurance' || section === 'monthlySubscriptions' ||
-                          section === 'yearlySubscriptions' || section === 'yearlyBills') {
-                        setOpenSection(section);
-                        setScrollTo(section);
-                      } else {
-                        setActiveTab('household');
-                      }
-                    } else if (rawItem) {
-                      onOpenEditor({ kind: 'expense', personIndex, item: rawItem });
+                      setActiveTab('household');
+                    } else if (exp.rawExpense) {
+                      onOpenEditor({ kind: 'expense', personIndex, item: exp.rawExpense });
                     }
                   }}
                   className="w-full min-h-[54px] px-3.5 py-2.5 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between gap-3 text-left transition cursor-pointer"
@@ -429,16 +668,6 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       {exp.chargeDate && <span className="text-[11px] text-slate-500 dark:text-slate-400">{exp.chargeDate}</span>}
-                      {exp.category && (
-                        <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${catStyle.pill}`}>
-                          {exp.category}
-                        </span>
-                      )}
-                      {exp.account && (
-                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-500 dark:text-slate-300">
-                          {exp.account}
-                        </span>
-                      )}
                       {exp.payeeName && (
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-600 dark:text-violet-300">
                           → {exp.payeeName}
@@ -452,19 +681,18 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="text-sm font-bold tabular-nums">
+                    <div
+                      className={`text-sm font-bold tabular-nums ${
+                        exp.computedAmount < 0 ? 'text-emerald-500 dark:text-emerald-400' : ''
+                      }`}
+                    >
                       {fmtCurrency(exp.computedAmount)}
                     </div>
-                    {person.totalIncome > 0 && (
-                      <div className="text-[10px] text-slate-400 tabular-nums">
-                        {fmtPercent(exp.percentOfIncome)}
-                      </div>
-                    )}
                   </div>
                 </button>
-              );
-            })}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Detailed Layout: Collapsible Insurance & Yearly Reserves */}
@@ -520,7 +748,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
             <div className="rounded-2xl bg-sky-500/8 border border-sky-500/20 px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
               <span>
-                Editing Auto Insurance items updates <strong>Total Insurance</strong> and settlements automatically.
+                Editing breakdown items updates <strong>Monthly Expenses</strong>, categories, and settlements automatically.
               </span>
             </div>
           </aside>

@@ -163,7 +163,37 @@ export const WhatIfBar: React.FC = () => {
                 </div>
               )}
 
-              {/* Spending Allowance */}
+              {/* Person 1 Spending Allowance */}
+              {p0 && p0.monthlySpendingAllowance !== null && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {p0.name}&apos;s Spending Allowance
+                    </span>
+                    <strong className="tabular-nums text-amber-500 dark:text-amber-300">
+                      {fmtCurrency(p0.monthlySpendingAllowance, 0)}/mo
+                    </strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1500, p0.monthlySpendingAllowance)}
+                    step={25}
+                    value={p0.monthlySpendingAllowance}
+                    aria-label={`${p0.name}'s monthly spending allowance`}
+                    disabled={frozen}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      updateSandboxDoc((d) => {
+                        d.people[0].monthlySpendingAllowance = v;
+                      });
+                    }}
+                    className="w-full fintech-slider"
+                  />
+                </div>
+              )}
+
+              {/* Person 2 Spending Allowance */}
               {p1 && p1.monthlySpendingAllowance !== null && (
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs">
@@ -177,11 +207,11 @@ export const WhatIfBar: React.FC = () => {
                   <input
                     type="range"
                     min={0}
-                    max={1500}
+                    max={Math.max(1500, p1.monthlySpendingAllowance)}
                     step={25}
                     value={p1.monthlySpendingAllowance}
-                  aria-label="Monthly spending allowance"
-                  disabled={frozen}
+                    aria-label={`${p1.name}'s monthly spending allowance`}
+                    disabled={frozen}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       updateSandboxDoc((d) => {
@@ -225,7 +255,7 @@ export const WhatIfBar: React.FC = () => {
 
               {/* Person 2 Paycheck */}
               {p1Paycheck && !p1Paycheck.amountReadOnly && (
-                <div className="space-y-1.5 sm:col-span-2">
+                <div className={`space-y-1.5 ${p0 && p0.monthlySpendingAllowance !== null ? '' : 'sm:col-span-2'}`}>
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-500 dark:text-slate-400">
                       {p1.name}&apos;s {p1Paycheck.name}

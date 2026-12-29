@@ -9,7 +9,7 @@ An iPhone-first React PWA for a three-person household budget backed by Google S
 
 ## Connect a workbook
 
-Follow the [bridge setup and workbook layouts](apps-script/APPS_SCRIPT_SETUP.md). Deploy the app and Apps Script together at API version 2.1.0. The current monthly-first layout uses the existing sheet directly. The earlier named-range template remains supported. Test saves on a disposable copy with synthetic data and use separate device keys.
+Follow the [bridge setup and workbook layouts](apps-script/APPS_SCRIPT_SETUP.md). Deploy the app and Apps Script together at API version 2.2.0. The current monthly-first layout uses the existing sheet directly. The earlier named-range template remains supported. Test saves on a disposable copy with synthetic data and use separate device keys.
 
 ## Local development
 

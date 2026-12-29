@@ -112,6 +112,14 @@ describe('buildSandboxDiff', () => {
     expect(diff.ops.some((o) => o.type === 'addExpense' && o.name === 'Cloud Backup')).toBe(true);
     expect(diff.summaries.length).toBe(5);
   });
+  it('emits updateAllowance for person 0 when the detailed budget has an allowance', () => {
+    const live = createDemoBudget();
+    const draft = structuredClone(live);
+    draft.people[0].monthlySpendingAllowance = 850;
+    const diff = buildSandboxDiff(live, draft);
+    expect(diff.ops).toEqual([{ type: 'updateAllowance', personIndex: 0, amount: 850 }]);
+    expect(diff.summaries).toEqual(['Alex: Spending Allowance $1,000.00 → $850.00']);
+  });
 });
 
 describe('household finance regressions', () => {
@@ -166,7 +174,7 @@ describe('household finance regressions', () => {
 });
 
 describe('monthly-first workbook calculations', () => {
-  it('keeps fractional shares, then rounds the allowance transfer before combining cash flow', () => {
+  it('keeps fractional shares, deducts both allowances, and rounds only the allowance-tab transfer before combining cash flow', () => {
     const doc = createDemoBudget();
     doc.sharedBills.extraMortgage = 240.01;
     doc.sharedBills.propertyTaxesMonthly = 1200.01;
@@ -174,9 +182,23 @@ describe('monthly-first workbook calculations', () => {
     expect(shared.shares[0].mortgage).toBeCloseTo((2911 - 1500 - 240.01 / 3) / 2, 9);
     expect(shared.shares[0].mortgage).toBe(shared.shares[1].mortgage);
     shared.shares.forEach((s) => expect(s.taxes).toBeCloseTo(1200.01 / 3, 9));
+    // Detailed person's after-allowance leftover retains exact cents (no ROUNDUP).
+    expect(people[0].monthlySpendingAllowance).toBe(1000);
+    expect(people[0].leftOverAfterAllowance).toBeCloseTo(people[0].leftOver - 1000, 9);
+    expect(people[0].weeklyAfterAllowance).toBeCloseTo((people[0].leftOverAfterAllowance! * 12) / 52, 9);
+    expect(people[0].biweeklyAfterAllowance).toBeCloseTo(people[0].weeklyAfterAllowance! * 2, 9);
     expect(people[1].leftOverAfterAllowance).toBe(645);
-    expect(combined.leftOver).toBeCloseTo(people[0].leftOver + 645);
+    expect(combined.beforeAllowance).toBeCloseTo(people[0].leftOver + people[1].leftOver, 9);
+    expect(combined.leftOver).toBeCloseTo(people[0].leftOverAfterAllowance! + 645, 9);
     expect(combined.weekly).toBeCloseTo(combined.leftOver * 12 / 52);
+
+    // Without a detailed allowance, combined cash flow falls back to person 0's raw leftover.
+    const noDetailedAllowance = structuredClone(doc);
+    noDetailedAllowance.people[0].monthlySpendingAllowance = null;
+    const withoutP0 = computeBudget(noDetailedAllowance);
+    expect(withoutP0.people[0].leftOverAfterAllowance).toBeNull();
+    expect(withoutP0.combined.leftOver).toBeCloseTo(withoutP0.people[0].leftOver + 645, 9);
+
     doc.people[1].incomeItems[0].amount = 0;
     expect(computeBudget(doc).people[1].leftOverAfterAllowance).toBe(-3456);
   });

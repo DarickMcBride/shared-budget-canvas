@@ -67,6 +67,9 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
         : person.biweeklyAfterAllowance || 0
       : null;
 
+  const hasDetailedAllowance = person.layout === 'detailed' && afterAllowanceDisplay !== null;
+  const allowanceDecimals = (person.monthlySpendingAllowance || 0) % 1 === 0 ? 0 : 2;
+
   const combinedDisplay =
     cadence === 'monthly'
       ? activeComputed.combined.leftOver
@@ -184,7 +187,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
       </div>
 
       {/* Hero KPI Grid */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <section className={`grid grid-cols-2 ${hasDetailedAllowance ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
         {rawPerson.incomeItems.length > 0 && (
           <button
             type="button"
@@ -233,22 +236,8 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
           </div>
         )}
 
-        {/* Layout-specific 4th Hero Card */}
-        {person.layout === 'detailed' && (
-          <div className="surface-card rounded-3xl p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Combined Left Over{activeDoc.monthlyFirst && ' After Allowance'}
-            </div>
-            <div className="text-xl sm:text-2xl font-bold tabular-nums text-sky-500 dark:text-sky-400 mt-1.5">
-              {fmtCurrency(combinedDisplay)}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-              {activeDoc.people[0]?.name} + {activeDoc.people[1]?.name}
-            </div>
-          </div>
-        )}
-
-        {person.layout === 'allowance' && afterAllowanceDisplay !== null && (
+        {/* Layout-specific Hero Cards */}
+        {person.layout !== 'compact' && afterAllowanceDisplay !== null && (
           <button
             type="button"
             onClick={() =>
@@ -268,9 +257,23 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
               {fmtCurrency(afterAllowanceDisplay)}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-              Allowance: {fmtCurrency(person.monthlySpendingAllowance || 0, 0)}/mo
+              Allowance: {fmtCurrency(person.monthlySpendingAllowance || 0, allowanceDecimals)}/mo
             </div>
           </button>
+        )}
+
+        {person.layout === 'detailed' && (
+          <div className={`surface-card rounded-3xl p-4 ${hasDetailedAllowance ? 'col-span-2 lg:col-span-1' : ''}`}>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Combined Left Over{activeDoc.monthlyFirst && ' After Allowance'}
+            </div>
+            <div className="text-xl sm:text-2xl font-bold tabular-nums text-sky-500 dark:text-sky-400 mt-1.5">
+              {fmtCurrency(combinedDisplay)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+              {activeDoc.people[0]?.name} + {activeDoc.people[1]?.name}
+            </div>
+          </div>
         )}
 
         {person.layout === 'compact' && (

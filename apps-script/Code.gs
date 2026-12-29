@@ -1,5 +1,5 @@
 /** Shared Budget Canvas bridge. See APPS_SCRIPT_SETUP.md for the workbook contract. */
-var API_VERSION = '2.1.0';
+var API_VERSION = '2.2.0';
 var SHARED_FIELDS = ['firstLoan', 'secondLoan', 'extraMortgage', 'propertyTaxesMonthly',
   'homeInsuranceAnnual', 'trashWater', 'smud', 'pge', 'p3Smud', 'p3Pge'];
 var RECEIPTS = 'SBC_MUTATION_V2';
@@ -10,7 +10,8 @@ var RESERVED_LABELS = [
   'total monthly expenses', 'total monthly subscriptions', 'total yearly subscriptions', 'total yearly bills',
   'monthly subscriptions breakdown', 'insurance breakdown (monthly)', 'yearly subscriptions', 'yearly bills', 'insurance', 'monthly expenses',
   'add to mortgage account', 'add to tax account', 'total expenses', 'spending by category',
-  'total', 'money in', 'total income', 'monthly spending allowance'
+  'total', 'money in', 'total income', 'monthly spending allowance',
+  'left over after spending money', 'left over after allowance'
 ];
 
 function doGet() {
@@ -227,6 +228,15 @@ function validateLayout_(sheet, layout, a) {
       unique(2, 'total expenses', a.mStart, vals.length), 'LAYOUT');
     require_(detectLinkedTarget_(sheet.getRange(a.insTotalMonthlyRow, 3).getFormula(), a, 0,
       a.insTotalMonthlyRow).linkedTarget === 'insurance', 'LAYOUT');
+    if (a.allowanceRow > 0 || a.afterAllowanceRow > 0) {
+      require_(a.allowanceRow > 0 && a.afterAllowanceRow > 0 &&
+        a.leftOverRow < a.allowanceRow && a.allowanceRow < a.afterAllowanceRow &&
+        unique(7, 'monthly spending allowance', 1, vals.length) &&
+        vals.filter(function (v) {
+          var t = normStr_(v[6]);
+          return t === 'left over after spending money' || t === 'left over after allowance';
+        }).length === 1, 'LAYOUT');
+    }
   } else {
     require_(unique(1, 'total expenses', 2, vals.length), 'LAYOUT');
     if (layout === 'allowance') require_(a.allowanceRow > 0 && unique(6, 'monthly spending allowance', 1, vals.length), 'LAYOUT');
@@ -245,7 +255,7 @@ function scanDetailedAnchors_(sheet) {
     insTotalMonthlyRow: -1,
     catHeader: -1, catStart: -1, catEnd: -1, catTotal: -1,
     incHeader: -1, incStart: -1, incEnd: -1, incTotal: -1,
-    leftOverRow: -1,
+    leftOverRow: -1, allowanceRow: -1, afterAllowanceRow: -1,
     owedHeader: -1, owedToP2Row: -1, owedToP3Row: -1
   };
 
@@ -288,6 +298,8 @@ function scanDetailedAnchors_(sheet) {
       a.incTotal = rowNum;
     }
     if (cG === 'left over') a.leftOverRow = rowNum;
+    if (cG === 'monthly spending allowance') a.allowanceRow = rowNum;
+    if (cG === 'left over after spending money' || cG === 'left over after allowance') a.afterAllowanceRow = rowNum;
     if (cG.indexOf('sub totals owed') === 0) {
       a.owedHeader = rowNum;
       a.owedToP2Row = rowNum + 1;
@@ -377,6 +389,16 @@ function monthlyAnchors_(sh, index, names) {
     require_(match, 'LAYOUT');
     return match;
   }
+  function findOptional(col, labels, start, end) {
+    var normalized = labels.map(normStr_);
+    var match = 0;
+    for (var r = start || 1; r <= (end || grid.length); r++) {
+      if (normalized.indexOf(normStr_(grid[r - 1][col - 1])) < 0) continue;
+      require_(!match && !sh.getRange(r, col).getFormula(), 'LAYOUT');
+      match = r;
+    }
+    return match;
+  }
   var detailed = index === 0, side = detailed ? 8 : 6;
   require_(normStr_(grid[0][0]) === (detailed ? 'monthly expenses' : 'money out'), 'LAYOUT');
   var total = find(1, detailed ? 'Total Monthly Expenses' : 'Total Expenses');
@@ -404,7 +426,14 @@ function monthlyAnchors_(sh, index, names) {
     return a;
   }
   a.owedToP2Row = find(side, names[0] + ' owed to ' + names[1]);
+  a.allowanceRow = findOptional(side, ['Monthly Spending Allowance']);
+  a.afterAllowanceRow = findOptional(side, ['Left Over After Allowance', 'Left Over After Spending Money']);
   a.combinedRow = find(side, 'Combined Left Over');
+  if (a.allowanceRow || a.afterAllowanceRow) {
+    require_(a.allowanceRow > 0 && a.afterAllowanceRow > 0 &&
+      a.leftOverRow < a.allowanceRow && a.allowanceRow < a.afterAllowanceRow &&
+      a.afterAllowanceRow < a.combinedRow, 'LAYOUT');
+  }
   a.mortAcctRow = find(side, 'Add to Mortgage Account');
   a.taxAcctRow = find(side, 'Add to Tax Account');
   a.savingsRow = find(side, 'Add to Savings Account');
@@ -518,7 +547,12 @@ function validateMonthlyFormulas_(ctx, verify, sumRange) {
     }
     owed(a.owedToP2Row, 1, 12);
     owed(a.owedToP3Row, 2, 13, '+B' + a.insTotalMonthlyRow);
-    verify(sh, a.combinedRow, 9, '=I' + a.leftOverRow + '+' + ref(1, 'G', people[1].anchors.afterAllowanceRow));
+    if (a.allowanceRow > 0) {
+      verify(sh, a.afterAllowanceRow, 9, '=I' + a.leftOverRow + '-I' + a.allowanceRow);
+      verify(sh, a.combinedRow, 9, '=I' + a.afterAllowanceRow + '+' + ref(1, 'G', people[1].anchors.afterAllowanceRow));
+    } else {
+      verify(sh, a.combinedRow, 9, '=I' + a.leftOverRow + '+' + ref(1, 'G', people[1].anchors.afterAllowanceRow));
+    }
     Object.keys(a.links).forEach(function (row) { verify(sh, Number(row), 2, a.links[row].ref); });
     ['ins', 'sub', 'ys', 'yb'].forEach(function (key) {
       var start = a[key + 'Start'], last = a[key + 'End'];
@@ -585,8 +619,9 @@ function readPerson_(p) {
       var category = text(r, 1);
       if (category) person.categories.push(category);
     }
-    if (!detailed) {
-      var allowance = sh.getRange(a.allowanceRow, 7);
+    if (a.allowanceRow > 0) {
+      var allowanceCol = detailed ? (a.monthlyFirst ? 9 : 8) : 7;
+      var allowance = sh.getRange(a.allowanceRow, allowanceCol);
       person.monthlySpendingAllowance = toNum_(allowance.getValue());
       require_(person.monthlySpendingAllowance >= 0 && !allowance.getFormula(), 'LAYOUT');
     }
@@ -1046,6 +1081,7 @@ function planMutations_(book, ops) {
     if (!ctx.monthlyFirst) return name;
     var reserved = col === 1 ? ['yearly bills (monthly eq.)', 'yearly subscriptions (monthly eq.)'] :
       ['left over', 'combined left over', 'add to savings account', 'total transfers', 'income minus expenses',
+        'monthly spending allowance', 'left over after allowance', 'left over after spending money',
         'left over (send to ' + normStr_(ctx.people[0].name) + ')'];
     if (col !== 1) ctx.people.forEach(function (other) {
       reserved.push(normStr_(p.name + ' owed to ' + other.name));
@@ -1100,9 +1136,9 @@ function planMutations_(book, ops) {
       row = target(sh, a.incStart, a.incEnd, [nameCol], false, op.row);
       if (op.name !== undefined) cell(sh, row, nameCol, checkLabel(p, nameCol, plainText_(op.name, false)));
       if (op.amount !== undefined) setLiteralAmount(sh, row, nameCol + 1, op.amount);
-    } else if (op.type === 'updateAllowance' && p.layout === 'allowance') {
+    } else if (op.type === 'updateAllowance' && !compact && a.allowanceRow > 0) {
       require_(op.amount >= 0, 'INVALID_AMOUNT');
-      setLiteralAmount(sh, a.allowanceRow, 7, op.amount);
+      setLiteralAmount(sh, a.allowanceRow, detailed ? (a.monthlyFirst ? 9 : 8) : 7, op.amount);
     } else if (['updateExpense', 'addExpense', 'deleteExpense'].indexOf(op.type) >= 0) {
       var add = op.type === 'addExpense', remove = op.type === 'deleteExpense';
       require_((detailed || op.account == null) && (!compact || op.category == null), 'INVALID_TARGET');
@@ -1228,6 +1264,9 @@ function validateBudgetFormulas_(ctx) {
       verify(sh, a.totExpRow, 3, '=C' + a.mortAcctRow + '+C' + a.taxAcctRow);
       verify(sh, a.incTotal, 8, sumRange('H', a.incStart, a.incEnd));
       verify(sh, a.leftOverRow, 8, '=H' + a.incTotal + '-C' + a.totExpRow);
+      if (a.allowanceRow > 0) {
+        verify(sh, a.afterAllowanceRow, 8, '=H' + a.leftOverRow + '-H' + a.allowanceRow);
+      }
     } else {
       verify(sh, a.totExpRow, 2, sumRange('B', a.mStart, a.mEnd));
       if (p.layout === 'allowance') {

@@ -207,7 +207,7 @@ function fixture(useNamedRanges = true) {
   };
   runInNewContext(script, context);
   const post = (action, fields = {}) => context.doPost({ postData: { contents: JSON.stringify({
-    key: deviceKey, version: '2.1.0', action, ...fields,
+    key: deviceKey, version: '2.2.0', action, ...fields,
   }) } });
   const read = () => {
     const result = post('readAll');
@@ -365,13 +365,32 @@ describe('Apps Script bridge against a synthetic workbook', () => {
   it('returns stable codes without private exception details', () => {
     const book = fixture();
     book.properties.delete('SPREADSHEET_ID');
-    expect(book.post('readAll')).toEqual({ ok: false, version: '2.1.0', error: 'CONFIGURATION' });
+    expect(book.post('readAll')).toEqual({ ok: false, version: '2.2.0', error: 'CONFIGURATION' });
+  });
+  it('supports optional allowance on the detailed tab in the earlier named-range template', () => {
+    const book = fixture();
+    const base = book.read();
+    expect(base.people[0].monthlySpendingAllowance).toBeNull();
+    expect(book.post('batchMutate', batch(base, [{ type: 'updateAllowance', personIndex: 0, amount: 500 }])).error)
+      .toBe('INVALID_TARGET');
+
+    book.detailed.set(5, 7, 'Monthly Spending Allowance');
+    book.detailed.set(5, 8, 1000);
+    book.detailed.set(6, 7, 'Left Over After Spending Money');
+    book.detailed.set(6, 8, 1610, '=H4-H5');
+    const withAllowance = book.read();
+    expect(withAllowance.people[0].monthlySpendingAllowance).toBe(1000);
+    const updated = book.post('batchMutate', batch(withAllowance, [{ type: 'updateAllowance', personIndex: 0, amount: 750 }]));
+    expect(updated.ok, updated.error).toBe(true);
+    expect(updated.data.people[0].monthlySpendingAllowance).toBe(750);
+    expect(book.detailed.get(5, 8)).toEqual({ value: 750, formula: '' });
+    expect(book.detailed.get(6, 8).formula).toBe('=H4-H5');
   });
 });
 
 // Synthetic monthly-first template. The last subscription is only in the expense
 // total, as can happen when a row is added below the transfer SUMIF ranges.
-function monthlyFixture() {
+function monthlyFixture({ detailedAllowance = true } = {}) {
   const book = fixture(false);
   const { shared, detailed, allowance, compact } = book;
   for (const sh of [shared, detailed, allowance, compact]) sh.grid.clear();
@@ -427,7 +446,14 @@ function monthlyFixture() {
     A34: 'Yearly Bills', A35: 'Registration ', B35: 60, C35: '=B35/12',
     A36: 'Total Yearly Bills', B36: '=SUM(B35:B35)', C36: '=B36/12',
     H1: 'Money In', H2: 'Salary', I2: 3000, H4: 'Total Income', I4: '=SUM(I2:I3)',
-    H7: 'Left Over', I7: '=I4-B10', H10: 'Combined Left Over', I10: "=I7+'Morgan’s Budget'!G10",
+    H7: 'Left Over', I7: '=I4-B10',
+    ...(detailedAllowance
+      ? {
+          H10: 'Monthly Spending Allowance', I10: 1000,
+          H11: 'Left Over After Allowance', I11: '=I7-I10',
+          H12: 'Combined Left Over', I12: "=I11+'Morgan’s Budget'!G10",
+        }
+      : { H10: 'Combined Left Over', I10: "=I7+'Morgan’s Budget'!G10" }),
     H15: 'Alex owed to Morgan', I15: '=SUMIF(A2:A9,"*Morgan*",B2:B9)',
     H16: 'Alex owed to Taylor', I16: '=SUMIF(A2:A9,"*Taylor*",B2:B9)+B6',
     H22: 'Total Transfers', I22: '=SUM(I19:I21)',
@@ -546,5 +572,58 @@ describe('monthly-first Sheets bridge', () => {
     expect(book.calls).toHaveLength(0);
     book.detailed.set(20, 9, 0, book.detailed.get(20, 9).formula.replaceAll('$28', '$29'));
     expect(book.post('readAll').error).toBe('LAYOUT');
+  });
+
+  it('reads, validates, and updates an optional spending allowance on the monthly-first detailed tab', async () => {
+    const book = monthlyFixture({ detailedAllowance: true });
+    const url = 'https://script.google.com/macros/s/synthetic-deployment/exec';
+    vi.stubGlobal('fetch', async (_, init) => {
+      const request = JSON.parse(init.body);
+      return { ok: true, json: () => book.post(request.action, request) };
+    });
+    try {
+      const { data } = await readAllBudget(url, deviceKey);
+      expect(data.people[0].monthlySpendingAllowance).toBe(1000);
+      const updated = await commitMutations(url, deviceKey, batch(data, [
+        { type: 'updateAllowance', personIndex: 0, amount: 750 },
+      ]));
+      expect(updated.snapshot.data.people[0].monthlySpendingAllowance).toBe(750);
+      expect(book.detailed.get(10, 9)).toEqual({ value: 750, formula: '' });
+      expect(book.detailed.get(11, 9).formula).toBe('=I7-I10');
+      expect(book.detailed.get(12, 9).formula).toBe("=I11+'Morgan’s Budget'!G10");
+
+      // Accepts the alternate label "Left Over After Spending Money".
+      book.detailed.set(11, 8, 'Left Over After Spending Money');
+      expect(book.read().people[0].monthlySpendingAllowance).toBe(750);
+
+      // Rejects negative allowance.
+      expect(book.post('batchMutate', batch(book.read(), [
+        { type: 'updateAllowance', personIndex: 0, amount: -50 },
+      ])).error).toBe('INVALID_AMOUNT');
+
+      // Rejects formula in allowance input cell.
+      book.detailed.set(10, 9, 750, '=700+50');
+      expect(book.post('readAll').error).toBe('LAYOUT');
+      book.detailed.set(10, 9, 750);
+
+      // Rejects Combined Left Over referencing pre-allowance Left Over when allowance exists.
+      book.detailed.set(12, 9, 0, "=I7+'Morgan’s Budget'!G10");
+      expect(book.post('readAll').error).toBe('LAYOUT');
+      book.detailed.set(12, 9, 0, "=I11+'Morgan’s Budget'!G10");
+
+      // Rejects Monthly Spending Allowance without its after-allowance row.
+      book.detailed.set(11, 8, '');
+      expect(book.post('readAll').error).toBe('LAYOUT');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Backwards compatibility: monthly-first detailed tab without allowance still works.
+    const legacyMonthly = monthlyFixture({ detailedAllowance: false });
+    const noAllowanceDoc = legacyMonthly.read();
+    expect(noAllowanceDoc.people[0].monthlySpendingAllowance).toBeNull();
+    expect(legacyMonthly.post('batchMutate', batch(noAllowanceDoc, [
+      { type: 'updateAllowance', personIndex: 0, amount: 500 },
+    ])).error).toBe('INVALID_TARGET');
   });
 });

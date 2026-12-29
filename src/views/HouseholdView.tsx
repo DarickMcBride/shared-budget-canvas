@@ -18,6 +18,9 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
   const { shared, combined, settlements } = activeComputed;
   const b = activeDoc.sharedBills;
   const p3Name = activeDoc.people[2]?.name || 'Person 3';
+  const fmtWholeOrCents = (val: number) =>
+    fmtCurrency(val, Math.abs(val - Math.round(val)) < 0.005 ? 0 : 2);
+  const p3ElectricGasTotal = (Math.round(b.p3Smud * 100) + Math.round(b.p3Pge * 100)) / 100;
 
   const combinedVal =
     cadence === 'monthly'
@@ -197,7 +200,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
       </section>
 
       {/* Tap-to-Edit Shared Bills Cards */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Mortgage Card */}
         <div className="surface-card rounded-3xl p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
@@ -307,17 +310,22 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
           </div>
         </div>
 
-        {/* Utilities Card */}
+        {/* Shared Utilities Card */}
         <div className="surface-card rounded-3xl p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 flex items-center justify-center">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <Zap className="w-4 h-4" />
               </div>
-              <h3 className="text-sm font-semibold">Utilities</h3>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold">Shared Utilities</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Counted in shared bills total
+                </p>
+              </div>
             </div>
-            <span className="text-sm font-bold tabular-nums">
-              {fmtCurrency(shared.sharedUtilitiesTotal, 0)}/mo
+            <span className="text-sm font-bold tabular-nums shrink-0 pt-0.5">
+              {fmtWholeOrCents(shared.sharedUtilitiesTotal)}/mo
             </span>
           </div>
           <div className="space-y-1.5">
@@ -326,6 +334,53 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
                 { field: 'trashWater', label: 'Trash, Water, Sewer', val: b.trashWater },
                 { field: 'smud', label: 'Electric (Shared)', val: b.smud },
                 { field: 'pge', label: 'Gas / PGE (Shared)', val: b.pge },
+              ] as const
+            ).map((row) => (
+              <button
+                key={row.field}
+                type="button"
+                onClick={() =>
+                  onOpenEditor({
+                    kind: 'sharedBill',
+                    field: row.field,
+                    label: row.label,
+                    value: row.val,
+                    subtitle: 'Monthly Shared Utility ($)',
+                  })
+                }
+                className="w-full min-h-[42px] px-3 py-1.5 rounded-2xl surface-elevated hover:border-emerald-500/40 flex items-center justify-between text-xs sm:text-sm transition cursor-pointer"
+              >
+                <span className="text-slate-600 dark:text-slate-300 truncate">{row.label}</span>
+                <span className="font-semibold tabular-nums flex items-center gap-1.5 shrink-0">
+                  {fmtWholeOrCents(row.val)}
+                  <Edit3 className="w-3 h-3 text-slate-400" />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Person 3 Electric & Gas Card (Separate from Shared Utilities) */}
+        <div className="surface-card rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                <Zap className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold truncate">{p3Name}&apos;s Electric &amp; Gas</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Not included in shared utilities total
+                </p>
+              </div>
+            </div>
+            <span className="text-sm font-bold tabular-nums shrink-0 pt-0.5">
+              {fmtWholeOrCents(p3ElectricGasTotal)}/mo
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {(
+              [
                 { field: 'p3Smud', label: `Electric (${p3Name})`, val: b.p3Smud },
                 { field: 'p3Pge', label: `Gas / PGE (${p3Name})`, val: b.p3Pge },
               ] as const
@@ -339,19 +394,26 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
                     field: row.field,
                     label: row.label,
                     value: row.val,
-                    subtitle: 'Monthly Utility ($)',
+                    subtitle: `${p3Name}'s Monthly Utility ($)`,
                   })
                 }
-                className="w-full min-h-[42px] px-3 py-1.5 rounded-2xl surface-elevated hover:border-emerald-500/40 flex items-center justify-between text-xs sm:text-sm transition cursor-pointer"
+                className="w-full min-h-[42px] px-3 py-1.5 rounded-2xl surface-elevated hover:border-teal-500/40 flex items-center justify-between text-xs sm:text-sm transition cursor-pointer"
               >
                 <span className="text-slate-600 dark:text-slate-300 truncate">{row.label}</span>
                 <span className="font-semibold tabular-nums flex items-center gap-1.5 shrink-0">
-                  {fmtCurrency(row.val, 0)}
+                  {fmtWholeOrCents(row.val)}
                   <Edit3 className="w-3 h-3 text-slate-400" />
                 </span>
               </button>
             ))}
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            Plus {fmtWholeOrCents(shared.p3TrashWater)} trash, water, sewer (1/3) ={' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {fmtWholeOrCents(shared.p3UtilitiesTotal)}/mo
+            </span>{' '}
+            {p3Name} utilities
+          </p>
         </div>
       </section>
     </div>

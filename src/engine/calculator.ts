@@ -132,9 +132,9 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
     let leftOverAfterAllowance: number | null = null;
     let weeklyAfterAllowance: number | null = null;
     let biweeklyAfterAllowance: number | null = null;
-    if (person.layout === 'allowance' && person.monthlySpendingAllowance !== null) {
+    if (person.layout !== 'compact' && person.monthlySpendingAllowance !== null) {
       leftOverAfterAllowance = leftOver - person.monthlySpendingAllowance;
-      if (monthlyFirst) leftOverAfterAllowance = roundUp(leftOverAfterAllowance);
+      if (monthlyFirst && person.layout === 'allowance') leftOverAfterAllowance = roundUp(leftOverAfterAllowance);
       weeklyAfterAllowance = (leftOverAfterAllowance * 12) / 52;
       biweeklyAfterAllowance = weeklyAfterAllowance * 2;
     }

@@ -270,6 +270,7 @@ export function createDemoBudget(): BudgetDocument {
   const doc = createPreparedDemoBudget();
   doc.monthlyFirst = true;
   const [detailed, , compact] = doc.people;
+  detailed.monthlySpendingAllowance = 1000;
   detailed.monthlySubscriptions = [
     { id: 'sub-1', row: 40, name: 'AI Assistant', amount: 20, account: 'Savings', chargeDate: '17th' },
     { id: 'sub-2', row: 41, name: 'Streaming Bundle', amount: 18, account: 'Tax', chargeDate: '26th' },

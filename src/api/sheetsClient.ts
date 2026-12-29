@@ -1,6 +1,6 @@
 import type { BudgetDocument, MutationOp } from '../engine/types';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
 const messages: Record<string, string> = {
   CONFIGURATION: 'The bridge needs a workbook ID, the Sheets service, and device keys.',
@@ -56,7 +56,9 @@ function isBudget(value: unknown): value is BudgetDocument {
   return fields.every((field) => number(shared[field])) && value.people.every((person, index) =>
     object(person) && person.index === index && typeof person.name === 'string' &&
     person.layout === ['detailed', 'allowance', 'compact'][index] &&
-    (index === 1 ? number(person.monthlySpendingAllowance) : person.monthlySpendingAllowance === null) &&
+    (index === 1 ? number(person.monthlySpendingAllowance)
+      : index === 0 ? (person.monthlySpendingAllowance === null || number(person.monthlySpendingAllowance))
+      : person.monthlySpendingAllowance === null) &&
     ['incomeItems', 'yearlySubscriptions', 'yearlyBills', 'insuranceItems'].every((key) =>
       Array.isArray(person[key]) && person[key].every(moneyItem)) &&
     Array.isArray(person.monthlySubscriptions) && person.monthlySubscriptions.every((item) =>

@@ -116,7 +116,7 @@ function forgetPendingSave(url: string, id: string) {
   } catch { /* Rechecking an acknowledged receipt is safe. */ }
 }
 
-const definiteRejections = new Set(['CONFIGURATION', 'ACCESS_DENIED', 'THROTTLED', 'LAYOUT', 'CONFLICT',
+const definiteRejections = new Set(['CONFIGURATION', 'ACCESS_DENIED', 'THROTTLED', 'LAYOUT', 'AMBIGUOUS_PAYEE', 'CONFLICT',
   'NO_SPACE', 'INVALID_LABEL', 'INVALID_AMOUNT', 'INVALID_TARGET', 'INVALID_REQUEST',
   'PROTECTED_FORMULA', 'ID_REUSED', 'SAVE_CANCELLED']);
 

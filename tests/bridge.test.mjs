@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { readAllBudget, commitMutations } from '../src/api/sheetsClient';
+import { readAllBudget, commitMutations, reconcileMutation } from '../src/api/sheetsClient';
+import { computeBudget } from '../src/engine/calculator';
 
 const script = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
 const deviceKey = 'a'.repeat(32); // Synthetic fixture only.
@@ -123,7 +124,7 @@ function fixture(useNamedRanges = true) {
   const metadata = new Map();
   const calls = [];
   let failNext = false, failReadback = false, skipRead = false, defer = false, delayed;
-  let allowanceAmountFormat;
+  let allowanceAmountFormat, allowanceAmountRow;
   function applyRequests(requests) {
     for (const request of requests) {
       const create = request.createDeveloperMetadata;
@@ -168,7 +169,7 @@ function fixture(useNamedRanges = true) {
               values: Array.from({ length: 11 }, (_, c) => {
                 const cell = sh.get(r + 1, c + 1);
                 const value = typeof cell.value === 'number' ? { numberValue: cell.value } : { stringValue: cell.value };
-                const format = sh.getSheetId() === 3 && r === 1 && c === 1 ? allowanceAmountFormat : null;
+                const format = sh.getSheetId() === 3 && r + 1 === allowanceAmountRow && c === 1 ? allowanceAmountFormat : null;
                 return {
                   userEnteredValue: cell.formula ? { formulaValue: cell.formula } : value, effectiveValue: value,
                   effectiveFormat: format ? { numberFormat: { type: format } } : undefined,
@@ -218,7 +219,7 @@ function fixture(useNamedRanges = true) {
     failNext: () => { failNext = true; }, failReadback: () => { failReadback = true; },
     allowReadback: () => { skipRead = false; failReadback = false; },
     delayNext: () => { defer = true; }, applyDelayed: () => delayed(),
-    formatAllowanceAmount: (format) => { allowanceAmountFormat = format; } };
+    formatAllowanceAmount: (format, row = 2) => { allowanceAmountFormat = format; allowanceAmountRow = row; } };
 }
 
 function batch(base, ops) {
@@ -229,6 +230,18 @@ const add = (name, category = 'Bills') => ({ type: 'addExpense', personIndex: 1,
 const extra = (value) => ({ type: 'updateSharedBill', field: 'extraMortgage', value });
 
 describe('Apps Script bridge against a synthetic workbook', () => {
+  it.each(['DATE', 'TIME', 'DATE_TIME', 'PERCENT'])('skips a blank %s amount and reads back the next slot', (format) => {
+    const book = fixture();
+    expect(book.post('batchMutate', batch(book.read(), [del(2)])).ok).toBe(true);
+    book.formatAllowanceAmount(format);
+    const result = book.post('batchMutate', batch(book.read(), [
+      { type: 'addExpense', personIndex: 1, name: 'Coffee', amount: 15, category: 'Bills' },
+    ]));
+    expect(result.data?.people[1].expenses.find(e => e.name === 'Coffee')).toMatchObject({ row: 5, amount: 15 });
+    expect(book.allowance.get(2, 2).value).toBe('');
+    expect(book.read().revision).toBe(result.data.revision);
+  });
+
   it('opens the configured workbook, ignores prefix tabs, and keeps Insurance category separate', () => {
     const book = fixture();
     const doc = book.read();
@@ -481,6 +494,115 @@ function monthlyFixture({ detailedAllowance = true } = {}) {
 }
 
 describe('monthly-first Sheets bridge', () => {
+  it('withholds invalid snapshots from older bridges while preserving acknowledged saves', async () => {
+    const book = monthlyFixture();
+    const response = book.post('readAll');
+    const url = 'https://script.google.com/macros/s/synthetic-deployment/exec';
+    const request = batch(response.data, [extra(200)]);
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: () => ({
+      ...response, requestId: request.requestId, applied: 1,
+    }) }));
+    try {
+      const expense = response.data.people[1].expenses.at(-1);
+      expense.name = 'Alex phone (Pay Taylor)';
+      expect(() => computeBudget(response.data)).toThrow(/multiple payees/);
+      await expect(readAllBudget(url, deviceKey)).rejects.toMatchObject({ code: 'AMBIGUOUS_PAYEE' });
+      await expect(commitMutations(url, deviceKey, request)).resolves.toEqual({ snapshot: null });
+      expense.name = 'Food';
+      response.data.people[2].expenses.at(-1).name = 'Home Insurance (pay Morgan)';
+      await expect(readAllBudget(url, deviceKey)).rejects.toMatchObject({ code: 'LAYOUT' });
+      await expect(reconcileMutation(url, deviceKey, request.requestId)).resolves.toEqual({ snapshot: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([['Chris', 'Christine'], ['Christine', 'Chris']])('checks the complete label for %s and %s', (first, third) => {
+    const book = monthlyFixture();
+    for (const sh of [book.shared, book.detailed, book.allowance, book.compact]) {
+      const rename = text => typeof text === 'string' ? text.replaceAll('Alex', first).replaceAll('Taylor', third) : text;
+      const title = rename(sh.getName());
+      sh.getName = () => title;
+      for (const cell of sh.grid.values()) {
+        cell.value = rename(cell.value);
+        cell.formula = rename(cell.formula);
+      }
+    }
+    const update = name => ({ type: 'updateExpense', personIndex: 1, row: 5, name, amount: 60 });
+    const ambiguous = 'Internet (Pay Christine)';
+    const doc = book.read();
+    expect(book.post('batchMutate', batch(doc, [extra(200), update(ambiguous)])).error).toBe('INVALID_LABEL');
+    expect(book.calls).toHaveLength(0);
+    for (const [label, amount] of [['Internet (Pay Chris)', 60], ['Internet', 0]]) {
+      const result = book.post('batchMutate', batch(book.read(), [update(label)]));
+      const { people, settlements } = computeBudget(result.data);
+      expect(people[1].owedByTarget).toEqual({ Chris: amount, Christine: 0 });
+      expect(people[1].expenses.at(-1).payeeName).toBe(amount ? 'Chris' : null);
+      expect(settlements.transfers.filter(t => t.fromIndex === 1).map(t => [t.toName, t.amount]))
+        .toEqual(amount ? [['Chris', 60]] : []);
+    }
+    book.allowance.set(5, 1, ambiguous);
+    expect(book.post('readAll').error).toBe('AMBIGUOUS_PAYEE');
+  });
+
+  it('checks untagged names on add and leaves the earlier suffix-only layout unchanged', () => {
+    const book = monthlyFixture();
+    const cleared = book.post('batchMutate', batch(book.read(), [del(5)]));
+    const label = 'Internet for Alex and Taylor';
+    expect(book.post('batchMutate', batch(cleared.data, [add(label, 'Housing')])).error).toBe('INVALID_LABEL');
+    expect(book.read().people[1].openSlots.expenses).toBe(1);
+    const legacy = fixture();
+    const result = legacy.post('batchMutate', batch(legacy.read(), [add(label)]));
+    expect(computeBudget(result.data).people[1].owedByTarget).toEqual({ Alex: 0, Taylor: 0 });
+  });
+
+  it.each(['cleared', 'literal', 'unrouted', 'wrong recipient', 'two recipients', 'duplicate'])(
+    'rejects a compact insurance link that is %s', (problem) => {
+      const book = monthlyFixture();
+      const sh = book.compact;
+      if (problem === 'cleared') { sh.set(5, 1, ''); sh.set(5, 2, ''); }
+      if (problem === 'literal') sh.set(5, 2, 50);
+      if (problem === 'unrouted') sh.set(5, 1, 'Home Insurance');
+      if (problem === 'wrong recipient') sh.set(5, 1, 'Home Insurance (pay Morgan)');
+      if (problem === 'two recipients') sh.set(5, 1, 'Morgan insurance (pay Alex)');
+      if (problem === 'duplicate') {
+        sh.set(7, 1, 'Total Expenses');
+        sh.set(7, 2, 0, '=SUM(B2:B6)');
+        for (const row of [2, 3]) sh.set(row, 5, 0, sh.get(row, 5).formula.replaceAll('5', '6'));
+        sh.set(6, 1, 'Another (pay Alex)');
+        sh.set(6, 2, 50, sh.get(5, 2).formula);
+      }
+      expect(book.post('readAll').error).toBe(problem === 'two recipients' ? 'AMBIGUOUS_PAYEE' : 'LAYOUT');
+    });
+
+  it('routes exactly half the monthly premium to the first person through a premium change', () => {
+    const book = monthlyFixture();
+    const base = book.read();
+    const result = book.post('batchMutate', batch(base, [
+      { type: 'updateSharedBill', field: 'homeInsuranceAnnual', value: 1440 },
+    ]));
+    for (const [doc, premium] of [[base, 50], [result.data, 60]]) {
+      const { people, settlements, shared } = computeBudget(doc);
+      expect(people[2].owedByTarget).toEqual({ Alex: premium, Morgan: 0 });
+      expect(people[0].owedByTarget).toEqual({ Morgan: 0, Taylor: 240 });
+      expect(settlements.transfers).toMatchObject([{ fromName: 'Alex', toName: 'Taylor', amount: 240 - premium }]);
+      expect(shared.shares[2].total).toBe(730 + premium);
+    }
+  });
+
+  it('excludes a misformatted last slot from capacity and rejects the entire batch', () => {
+    const book = monthlyFixture();
+    expect(book.post('batchMutate', batch(book.read(), [del(5)])).ok).toBe(true);
+    book.formatAllowanceAmount('PERCENT', 5);
+    const doc = book.read();
+    expect(doc.people[1].openSlots.expenses).toBe(0);
+    expect(book.post('batchMutate', batch(doc, [extra(200), add('Coffee', 'Housing')])).error).toBe('NO_SPACE');
+    expect(book.calls).toHaveLength(1);
+    expect(book.read().sharedBills.extraMortgage).toBe(150);
+    book.formatAllowanceAmount('CURRENCY', 5);
+    expect(book.read().people[1].openSlots.expenses).toBe(1);
+  });
+
   it('round-trips the monthly layout through the client and reuses cleared input slots', async () => {
     const book = monthlyFixture();
     const url = 'https://script.google.com/macros/s/synthetic-deployment/exec';

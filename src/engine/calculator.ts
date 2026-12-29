@@ -1,3 +1,4 @@
+import { monthlyPayee } from './payees';
 import { categorizeSubItem } from './categorizer';
 import type {
   AccountType,
@@ -97,13 +98,13 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
         else if (exp.linkedTarget === 'yearlyBills') computedAmount = yearlyBillsMonthly;
         else if (exp.linkedTarget === 'homeInsuranceHalf') computedAmount = homeInsuranceMonthly / 2;
       }
+      const payeeName = monthlyFirst ? monthlyPayee(exp.name, otherNames) : detectPayeeName(exp.name, otherNames);
+      if (payeeName === undefined) throw new Error('Expense matches multiple payees.');
       return {
         ...exp,
         computedAmount,
         percentOfIncome: totalIncome > 0 ? computedAmount / totalIncome : 0,
-        payeeName: monthlyFirst
-          ? otherNames.find((name) => exp.name.toLowerCase().includes(name.toLowerCase())) ?? null
-          : detectPayeeName(exp.name, otherNames),
+        payeeName,
       };
     });
 
@@ -141,15 +142,13 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
       biweeklyAfterAllowance = weeklyAfterAllowance * 2;
     }
 
-    // Monthly-first SUMIFs match a name anywhere. Older templates use a single suffix.
+    // Use the same recipient for the displayed row and the payable amount.
     const owedByTarget: Record<string, number> = Object.create(null);
     for (const target of doc.people) {
       if (target.index === idx) continue;
       let total = sum(
         computedExpenses
-          .filter((e) => monthlyFirst
-            ? e.name.toLowerCase().includes(target.name.toLowerCase())
-            : e.linkedTarget !== 'insurance' && e.payeeName === target.name)
+          .filter((e) => e.payeeName === target.name && (monthlyFirst || e.linkedTarget !== 'insurance'))
           .map((e) => e.computedAmount)
       );
       // The detailed budget also reimburses the compact person for insurance.

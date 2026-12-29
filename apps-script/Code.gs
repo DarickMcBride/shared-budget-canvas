@@ -663,7 +663,7 @@ function readPerson_(p) {
     // Only offer empty slots covered by the workbook's formulas.
     function count(start, end, cols) {
       var n = 0;
-      for (var r = start; r <= end; r++) if (blankSlot_(readSlot_(sh, r, cols))) n++;
+      for (var r = start; r <= end; r++) if (availableSlot_(sh, r, cols)) n++;
       return n;
     }
     person.openSlots = { expenses: count(a.mStart, a.mEnd, detailed ? [1,2,3,5,6] : compact ? [1,2] : [1,2,3]) };
@@ -719,17 +719,18 @@ function cellContents_(entry) {
   if (!entry) return ['', ''];
   var entered = entry.userEnteredValue || {};
   var effective = entry.effectiveValue || entered;
+  var format = entry.effectiveFormat && entry.effectiveFormat.numberFormat;
+  var unsupportedMoney = !!format && ['DATE', 'TIME', 'DATE_TIME', 'PERCENT'].indexOf(format.type) !== -1;
   var value = '';
   if (effective.errorValue) value = '#SHEET_ERROR';
   else if ('stringValue' in effective) value = effective.stringValue;
   else if ('numberValue' in effective) {
-    var format = entry.effectiveFormat && entry.effectiveFormat.numberFormat;
-    value = format && ['DATE', 'TIME', 'DATE_TIME', 'PERCENT'].indexOf(format.type) !== -1 ?
-      '#UNSUPPORTED_MONEY_FORMAT' : effective.numberValue;
+    value = unsupportedMoney ? '#UNSUPPORTED_MONEY_FORMAT' : effective.numberValue;
   }
   else if ('boolValue' in effective) value = effective.boolValue;
   // A populated cell without its own entered value may belong to an array formula.
-  return [value, entered.formulaValue || (!entry.userEnteredValue && value !== '' ? '#SPILL' : ''), entry.formattedValue || String(value)];
+  return [value, entered.formulaValue || (!entry.userEnteredValue && value !== '' ? '#SPILL' : ''),
+    entry.formattedValue || String(value), unsupportedMoney];
 }
 
 function snapshotSheet_(sheet) {
@@ -741,9 +742,13 @@ function snapshotSheet_(sheet) {
       (row.values || []).forEach(function (cell, x) {
         var colIndex = (part.startColumn || 0) + x;
         var contents = cellContents_(cell);
-        if (contents[0] !== '' || contents[1]) {
+        var populated = contents[0] !== '' || contents[1];
+        // Preserve incompatible formats without extending the data range for empty cells.
+        if (populated || contents[3]) {
           if (!rows[rowIndex]) rows[rowIndex] = [];
           rows[rowIndex][colIndex] = contents;
+        }
+        if (populated) {
           endRow = Math.max(endRow, rowIndex + 1);
           endColumn = Math.max(endColumn, colIndex + 1);
         }
@@ -773,6 +778,7 @@ function snapshotSheet_(sheet) {
       getA1Notation: function () { return columnName_(col) + row; },
       getSheet: function () { return api; },
       getDisplayValue: function () { return content(0, 0)[2] || ''; },
+      supportsMoney: function () { return !content(0, 0)[3]; },
       getValue: function () { return content(0, 0)[0]; },
       getValues: function () { return matrix(0); },
       getFormula: function () { return content(0, 0)[1]; },
@@ -866,11 +872,17 @@ function budgetSnapshot_(book) {
       categoryKeys[key] = name;
     });
     if (ctx.monthlyFirst) {
-      ['mortgage', 'taxes', 'utilities'].forEach(function (target) {
+      var requiredLinks = ['mortgage', 'taxes', 'utilities'];
+      if (person.layout === 'compact') requiredLinks.push('homeInsuranceHalf');
+      requiredLinks.forEach(function (target) {
         require_(person.expenses.filter(function (e) { return e.linkedTarget === target; }).length === 1, 'LAYOUT');
       });
     }
     person.expenses.forEach(function (item) {
+      if (ctx.monthlyFirst) {
+        var payee = monthlyPayee_(item.name, data.people, person.index, 'AMBIGUOUS_PAYEE');
+        if (item.linkedTarget === 'homeInsuranceHalf') require_(payee === 0, 'LAYOUT');
+      }
       if (person.layout !== 'compact') {
         require_(typeof item.category === 'string' && categoryKeys[item.category.toLowerCase()], 'LAYOUT');
         item.category = categoryKeys[item.category.toLowerCase()];
@@ -1019,8 +1031,24 @@ function blankSlot_(cells) {
   return cells.every(function (cell) { return cell.value === '' && !cell.formula; });
 }
 
+function availableSlot_(sheet, row, columns) {
+  // Category slots have only a label. All other add operations write the amount second.
+  return blankSlot_(readSlot_(sheet, row, columns)) &&
+    (columns.length === 1 || sheet.getRange(row, columns[1]).supportsMoney());
+}
+
 function rowIn_(row, start, end) {
   return Number.isInteger(row) && row >= start && row <= end;
+}
+
+// The two monthly SUMIFs independently search the entire label, including the pay tag.
+function monthlyPayee_(name, people, index, errorCode) {
+  var lower = name.toLowerCase();
+  var matches = people.filter(function (person) {
+    return person.index !== index && lower.indexOf(person.name.toLowerCase()) !== -1;
+  });
+  require_(matches.length <= 1, errorCode);
+  return matches.length ? matches[0].index : null;
 }
 
 function settleLabel_(name, people, index) {
@@ -1061,7 +1089,7 @@ function planMutations_(book, ops) {
   function target(sh, start, end, columns, adding, row) {
     if (adding) {
       for (row = start; row <= end; row++) {
-        if (!targetedSlots[key(sh, row, columns[0])] && blankSlot_(readSlot_(sh, row, columns))) break;
+        if (!targetedSlots[key(sh, row, columns[0])] && availableSlot_(sh, row, columns)) break;
       }
       require_(row <= end, 'NO_SPACE');
     }
@@ -1155,7 +1183,11 @@ function planMutations_(book, ops) {
         cols.forEach(function (col) { cell(sh, row, col); });
         return;
       }
-      if (add || op.name !== undefined) cell(sh, row, nameCol, checkLabel(p, nameCol, settleLabel_(op.name, ctx.people, p.index)));
+      if (add || op.name !== undefined) {
+        var expenseName = checkLabel(p, nameCol, settleLabel_(op.name, ctx.people, p.index));
+        if (ctx.monthlyFirst) monthlyPayee_(expenseName, ctx.people, p.index, 'INVALID_LABEL');
+        cell(sh, row, nameCol, expenseName);
+      }
       if (add || op.amount !== undefined || op.weeklyAmount !== undefined) {
         require_(!linked.amountReadOnly, 'PROTECTED_FORMULA');
         if (op.weeklyAmount != null) {

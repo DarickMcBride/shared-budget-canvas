@@ -10,6 +10,7 @@ import type {
   SubSectionType,
 } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
+import { monthlyPayee } from '../../engine/payees';
 import { detectPayeeName } from '../../engine/calculator';
 import { ModalSheet } from '../layout/ModalSheet';
 import { fmtCurrency } from '../../utils/format';
@@ -130,7 +131,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
       setError('Use the payee buttons to add a reimbursement.');
       return;
     }
-    if (isExpense && openedFrom.monthlyFirst && otherPeople.some((other) => baseName.toLowerCase().includes(other.toLowerCase()))) {
+    if (isExpense && openedFrom.monthlyFirst && monthlyPayee(baseName, otherPeople) !== null) {
       setError('The sheet counts names anywhere in an expense as reimbursements. Remove the name and use the payee buttons.');
       return;
     }
@@ -139,6 +140,10 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
     const cleanName = target.kind === 'expense' &&
       proposedName === applyPayeeTag(target.item.name, detectPayeeName(target.item.name, otherPeople))
       ? target.item.name : proposedName;
+    if (isExpense && openedFrom.monthlyFirst && cleanName && monthlyPayee(cleanName, otherPeople) !== payee) {
+      setError('This label matches both payees. Use distinct names in the workbook before saving this reimbursement.');
+      return;
+    }
     if (['income', 'expense', 'addExpense', 'subItem', 'addSubItem'].includes(target.kind) && !cleanName) {
       setError('Enter a name for this entry.');
       return;

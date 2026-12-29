@@ -16,11 +16,15 @@ The bridge recognizes **Monthly Expenses** in A1 on the first person's tab. For 
 | Allowance | **Money Out** in A1, expenses in A/B, categories in C, income and allowance in F/G | The amount sent to the first person rounds away from zero after deducting the allowance. Combined cash flow uses that amount plus the detailed person's leftover (after allowance when present). |
 | Compact | **Money Out** in A1, expenses in A/B | The linked half of monthly home insurance feeds the reimbursement to the first person. It is counted once in adjusted shares. |
 
-The current workbook calculates reimbursements by finding each recipient's name anywhere in a monthly expense label, ignoring case. Use the payee buttons in the editor to avoid accidental matches. The detailed person also owes the third person the insurance breakdown total. Pairwise reimbursements keep full precision for share calculations, while payable transfers display cents.
+The current workbook calculates reimbursements by finding each recipient's name anywhere in a monthly expense label, ignoring case. Each label may match at most one other person. For example, if the recipients are Chris and Christine, `Internet (Pay Christine)` matches both. The editor blocks that save. If the sheet already contains a double match, correct the label in Sheets before refreshing. When one name contains another, use non-overlapping names consistently across the workbook, including tab names, labels and formulas.
+
+The compact tab must contain exactly one expense with the formula `='Shared Expenses'!J12/2` inside the monthly expense range. Its label must match only the first person among the two recipients, for example `Home Insurance (Pay Alex)` when Alex is first. A fixed dollar amount cannot replace this link. The detailed person also owes the third person the insurance breakdown total. Pairwise reimbursements keep full precision for share calculations, while payable transfers display cents.
 
 **Check subscription coverage.** The three transfer formulas must use the same subscription range. When they stop before the final subscription, the app flags the excluded rows and mirrors both the expense total and the narrower transfer totals. To include those rows, extend both the C criteria range and the B amount range in all three transfer formulas through the last subscription before its total. Refresh the app after changes.
 
 **Editing and capacity.** Charge dates are displayed from the sheet. Editing amounts, names or accounts preserves those dates. Deleting an entry also clears its literal date. A weekly expense such as `=100*52/12` is editable. Other custom formulas, including four-week subscription conversions, use the sheet's evaluated amount and remain protected. To expand a full section, insert a blank input row inside its formula ranges in Sheets, copy any percentage or monthly-equivalent formulas, verify all affected ranges and refresh. Use blank subscription slots covered by all three account formulas. The bridge never inserts or shifts rows.
+
+For either layout, format blank amount cells as numbers or currency. The bridge skips slots with date, time, date-time or percentage formats in the amount column. If no eligible slot remains, the entire save is rejected. Correct the format in Sheets and refresh to reuse the slot.
 
 ## Earlier named-range template only
 

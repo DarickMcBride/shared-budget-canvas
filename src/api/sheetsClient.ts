@@ -1,3 +1,4 @@
+import { reimbursementProblem } from '../engine/payees';
 import type { BudgetDocument, MutationOp } from '../engine/types';
 
 const VERSION = '2.2.0';
@@ -6,6 +7,7 @@ const messages: Record<string, string> = {
   CONFIGURATION: 'The bridge needs a workbook ID, the Sheets service, and device keys.',
   ACCESS_DENIED: 'This device key could not be verified. Check it with the workbook owner.',
   THROTTLED: 'Too many unsuccessful key checks. Wait ten minutes or check your device key.',
+  AMBIGUOUS_PAYEE: 'A monthly expense matches both payees. Check the full labels and overlapping names in the sheet.',
   LAYOUT: 'The workbook does not match the supported layout. Check the setup guide.',
   CONFLICT: 'The sheet changed since you opened this edit. Refresh and review the current values.',
   NO_SPACE: 'This section has no prepared empty rows. Ask the workbook owner to add capacity.',
@@ -106,13 +108,23 @@ function snapshot(response: RecordValue): Snapshot {
 }
 
 export async function readAllBudget(url: string, key: string, signal?: AbortSignal): Promise<Snapshot> {
-  return snapshot(await post(url, key, { action: 'readAll' }, signal));
+  const result = snapshot(await post(url, key, { action: 'readAll' }, signal));
+  const problem = reimbursementProblem(result.data);
+  if (problem) throw new SheetsError(problem);
+  return result;
+}
+
+function savedSnapshot(response: RecordValue): SaveResult {
+  if (response.refreshRequired === true) return { snapshot: null };
+  const result = snapshot(response);
+  // A bad readback must not turn an acknowledged write into a rejected save.
+  return { snapshot: reimbursementProblem(result.data) ? null : result };
 }
 
 export async function commitMutations(url: string, key: string, request: SaveRequest, signal?: AbortSignal): Promise<SaveResult> {
   const response = await post(url, key, { action: 'batchMutate', ...request }, signal);
   if (response.requestId !== request.requestId || response.applied !== request.ops.length) throw new SheetsError('OUTCOME_UNKNOWN');
-  return { snapshot: response.refreshRequired === true ? null : snapshot(response) };
+  return savedSnapshot(response);
 }
 
 export async function reconcileMutation(url: string, key: string, requestId: string, signal?: AbortSignal): Promise<SaveResult> {
@@ -120,5 +132,5 @@ export async function reconcileMutation(url: string, key: string, requestId: str
   if (response.requestId !== requestId || !Number.isSafeInteger(response.applied) || Number(response.applied) <= 0) {
     throw new SheetsError('OUTCOME_UNKNOWN');
   }
-  return { snapshot: response.refreshRequired === true ? null : snapshot(response) };
+  return savedSnapshot(response);
 }

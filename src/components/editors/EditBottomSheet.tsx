@@ -112,7 +112,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
   const parsedNum = amountStr.trim() === '' ? NaN : Number(amountStr);
   const amountReadOnly = 'item' in target && !!target.item.amountReadOnly;
   const stale = !sandboxActive && config?.mode === 'live' && openedFrom.revision !== liveDoc?.revision;
-  const canSubmit = sandboxActive ? syncStatus !== 'saving' && syncStatus !== 'unknown' : canWrite && !stale;
+  const canSubmit = sandboxActive ? true : canWrite && !stale;
   const monthlyPreview =
     isWeekly && Number.isFinite(parsedNum) ? (parsedNum * 52) / 12 : parsedNum;
 
@@ -268,7 +268,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
     'Personal & Leisure',
     'Debt',
   ];
-  const categoryOptions = person?.openSlots?.categories === 0 ? person.categories : Array.from(
+  const categoryOptions = !sandboxActive && person?.openSlots?.categories === 0 ? person.categories : Array.from(
     new Set([...(person?.categories || []), ...defaultCategories])
   );
 
@@ -282,7 +282,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             <h2 id="edit-title" className="text-base font-bold tracking-tight">{title}</h2>
             {sandboxActive && (
               <p className="text-[11px] font-medium text-amber-500 dark:text-amber-400">
-                What-If Sandbox — won&apos;t touch live sheet until saved
+                Temporary What-If scenario — won&apos;t save to sheet
               </p>
             )}
           </div>
@@ -379,7 +379,8 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             {amountReadOnly && <p className="text-xs">The spreadsheet controls this amount.</p>}
             {isWeekly && Number.isFinite(parsedNum) && (
               <p className="text-xs text-sky-500 dark:text-sky-400 tabular-nums">
-                Saves as formula <code className="font-mono">={parsedNum}*52/12</code> ({fmtCurrency(monthlyPreview)}/mo)
+                {sandboxActive ? 'Uses formula' : 'Saves as formula'}{' '}
+                <code className="font-mono">={parsedNum}*52/12</code> ({fmtCurrency(monthlyPreview)}/mo)
               </p>
             )}
           </div>
@@ -483,8 +484,8 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             </div>
           )}
 
-          {syncNotice && <p role="status" className="text-xs">{syncNotice}</p>}
-          {(syncStatus === 'unknown' || syncStatus === 'error') && (
+          {!sandboxActive && syncNotice && <p role="status" className="text-xs">{syncNotice}</p>}
+          {!sandboxActive && (syncStatus === 'unknown' || syncStatus === 'error') && (
             <button type="button" className="underline text-sm" onClick={async () => {
               const result = await refreshNow();
               if (result === 'committed') onClose();
@@ -515,7 +516,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
               className="flex-1 min-h-[48px] rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-              {sandboxActive ? 'Apply to Sandbox' : config?.mode === 'demo' ? 'Apply to demo' : 'Save to Sheet'}
+              {sandboxActive ? 'Apply to Scenario' : config?.mode === 'demo' ? 'Apply to demo' : 'Save to Sheet'}
             </button>
           </div>
           </fieldset>

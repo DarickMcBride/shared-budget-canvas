@@ -4,7 +4,7 @@ An iPhone-first React PWA for a three-person household budget backed by Google S
 
 - View shared bill allocations, monthly cash flow, reserves and payable reimbursements.
 - Edit shared inputs, monthly subscriptions, insurance, annual costs and account assignments through a Google Apps Script bridge. The app reads charge dates and protects linked formulas.
-- Test changes in What-If, review the exact changes and save them together. Concurrent edits require a review against the latest revision.
+- Explore temporary scenarios in What-If without modifying the live sheet. Reset or exit What-If at any time to return to the live budget.
 - View a last confirmed budget offline while the session is open. Live saves require an active connection.
 
 ## Connect a workbook

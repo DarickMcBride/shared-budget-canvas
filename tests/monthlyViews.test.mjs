@@ -18,6 +18,13 @@ beforeEach(() => {
   detailed.openSlots = { expenses: 0 };
   detailed.monthlySubscriptions[0].excludedFromTransfers = true;
   state.activeComputed = computeBudget(state.activeDoc);
+  state.sandboxActive = false;
+  state.sandboxConflict = false;
+  state.sandboxHasChanges = false;
+  state.canWrite = true;
+  state.config = { mode: 'live' };
+  state.syncStatus = 'idle';
+  state.syncNotice = null;
 });
 
 const render = (component, props = {}) => renderToStaticMarkup(createElement(component, props));
@@ -57,21 +64,67 @@ it('hides the detailed allowance card when null and supports editing and What-If
   Object.assign(state, {
     sandboxActive: true,
     sandboxConflict: false,
-    canWrite: true,
-    config: { mode: 'demo' },
-    syncStatus: 'idle',
-    syncNotice: null,
+    sandboxHasChanges: false,
     sandboxBaseComputed: state.activeComputed,
-    sandboxDiff: { ops: [], summaries: [] },
     updateSandboxDoc: vi.fn(),
     resetSandbox: vi.fn(),
     toggleSandbox: vi.fn(),
-    commitSandbox: vi.fn(),
-    refreshNow: vi.fn(),
   });
   const whatIf = render(WhatIfBar);
   expect(whatIf).toContain('What-If');
   expect(whatIf).toContain('after allowance');
+});
+
+it('keeps What-If strictly temporary with no save action and unlocks temporary scenario additions', () => {
+  Object.assign(state, {
+    sandboxActive: true,
+    sandboxConflict: false,
+    sandboxHasChanges: false,
+    sandboxBaseComputed: state.activeComputed,
+    updateSandboxDoc: vi.fn(),
+    resetSandbox: vi.fn(),
+    toggleSandbox: vi.fn(),
+  });
+
+  const cleanBar = render(WhatIfBar);
+  expect(cleanBar).toContain('What-If');
+  expect(cleanBar).toContain('Temporary scenario');
+  expect(cleanBar).toContain('Levers');
+  expect(cleanBar).toContain('Exit What-If mode');
+  expect(cleanBar).not.toContain('Reset What-If scenario');
+  expect(cleanBar).not.toContain('Save');
+  expect(cleanBar).not.toContain('Review What-If changes');
+
+  state.sandboxHasChanges = true;
+  const dirtyBar = render(WhatIfBar);
+  expect(dirtyBar).toContain('Reset What-If scenario');
+  expect(dirtyBar).toContain('Reset');
+  expect(dirtyBar).not.toContain('Save');
+  expect(dirtyBar).not.toContain('Review What-If changes');
+  expect(dirtyBar).not.toContain('Save to Sheet');
+
+  state.sandboxHasChanges = false;
+  state.sandboxConflict = true;
+  const updatedBar = render(WhatIfBar);
+  expect(updatedBar).toContain('Sheet updated. Reset to use the latest budget.');
+  expect(updatedBar).toContain('Reset What-If scenario');
+  expect(updatedBar).not.toContain('Save');
+
+  // Full sections and category capacity limits do not block temporary What-If scenarios.
+  state.activeDoc.people[0].openSlots = { expenses: 0, categories: 0 };
+  const detailedSandbox = render(PersonBudgetView, { personIndex: 0 });
+  expect(detailedSandbox).not.toContain('Add a blank row');
+  expect(detailedSandbox).toContain('</svg> Add</button>');
+
+  const addEditor = render(EditBottomSheet, {
+    target: { kind: 'addExpense', personIndex: 0 },
+    openedFrom: state.activeDoc,
+  });
+  expect(addEditor).toContain('Temporary What-If scenario');
+  expect(addEditor).toContain('Apply to Scenario');
+  expect(addEditor).toContain('Debt');
+  expect(addEditor).not.toContain('until saved');
+  expect(addEditor).not.toContain('Save to Sheet');
 });
 
 it('searches individual broken-out items without any rollup totals and offers source and funding account filters', () => {

@@ -24,7 +24,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
   personIndex,
   onOpenEditor,
 }) => {
-  const { activeDoc, activeComputed, setActiveTab } = useBudget();
+  const { activeDoc, activeComputed, setActiveTab, sandboxActive } = useBudget();
   const [cadence, setCadence] = useState<'monthly' | 'weekly' | 'biweekly'>('monthly');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<ExpenseSource | 'all'>('all');
@@ -37,6 +37,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
 
   const excluded = rawPerson.monthlySubscriptions.filter((item) => item.excludedFromTransfers);
   const full = (section: SubSectionType | 'expenses', items: { row: number }[]) => {
+    if (sandboxActive) return false;
     const count = rawPerson.openSlots?.[section];
     return count !== undefined && count <= items.filter((item) => item.row < 0).length;
   };

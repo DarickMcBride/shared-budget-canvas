@@ -165,7 +165,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={toggleSandbox}
-              aria-label="Toggle What-If Sandbox"
+              aria-label="Toggle What-If scenario"
               className={`h-9 px-2.5 sm:px-3 rounded-xl flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer ${
                 sandboxActive
                   ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/25'

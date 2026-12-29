@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, FlaskConical, Loader2, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
-import type { SandboxDiffResult } from '../../engine/sandboxDiff';
-import { ModalSheet } from '../layout/ModalSheet';
+import { FlaskConical, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useBudget } from '../../store/budgetStore';
 import { fmtCurrency, fmtSignedCurrency } from '../../utils/format';
 
@@ -9,32 +7,21 @@ export const WhatIfBar: React.FC = () => {
   const {
     sandboxActive,
     sandboxConflict,
-    canWrite,
-    config,
-    syncStatus,
-    syncNotice,
-    refreshNow,
     activeDoc,
     sandboxBaseComputed,
     activeComputed,
-    sandboxDiff,
+    sandboxHasChanges,
     updateSandboxDoc,
     resetSandbox,
     toggleSandbox,
-    commitSandbox,
   } = useBudget();
 
   const [showLevers, setShowLevers] = useState(false);
-  const [review, setReview] = useState<SandboxDiffResult | null>(null);
-  const [committing, setCommitting] = useState(false);
-  const [commitErr, setCommitErr] = useState<string | null>(null);
   const bar = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!sandboxActive) {
       setShowLevers(false);
-      setReview(null);
-      setCommitErr(null);
       return;
     }
     const node = bar.current;
@@ -56,7 +43,6 @@ export const WhatIfBar: React.FC = () => {
   const deltaCombined = activeComputed.combined.beforeAllowance - sandboxBaseComputed.combined.beforeAllowance;
   const allowanceDelta = activeComputed.combined.afterAllowance - sandboxBaseComputed.combined.afterAllowance;
   const reserveDelta = activeComputed.combined.annualMonthlyReserve - sandboxBaseComputed.combined.annualMonthlyReserve;
-  const frozen = committing || syncStatus === 'unknown' || syncStatus === 'saving';
 
   const p0 = activeDoc.people[0];
   const p1 = activeDoc.people[1];
@@ -64,24 +50,8 @@ export const WhatIfBar: React.FC = () => {
   const p1Paycheck = p1?.incomeItems[0];
   const weeklyExpense = p1?.expenses.find((e) => e.weeklyAmount !== null && !e.amountReadOnly && !e.linked);
 
-  const handleCommit = async () => {
-    if (!review || frozen || !canWrite || sandboxConflict) return;
-    setCommitting(true);
-    setCommitErr(null);
-    try {
-      await commitSandbox(review);
-      setReview(null);
-      setShowLevers(false);
-    } catch (err) {
-      setCommitErr(err instanceof Error ? err.message : 'Unable to save changes.');
-    } finally {
-      setCommitting(false);
-    }
-  };
-
   return (
-    <>
-      <aside className="what-if-dock" aria-label="What-If controls">
+    <aside className="what-if-dock" aria-label="What-If controls">
       {/* Quick Levers Drawer */}
       {showLevers && (
         <div className="what-if-levers">
@@ -117,7 +87,6 @@ export const WhatIfBar: React.FC = () => {
                   step={10}
                   value={activeDoc.sharedBills.extraMortgage}
                   aria-label="Extra mortgage"
-                  disabled={frozen}
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     updateSandboxDoc((d) => {
@@ -146,7 +115,6 @@ export const WhatIfBar: React.FC = () => {
                     step={10}
                     value={weeklyExpense.weeklyAmount || 0}
                   aria-label="Weekly expense amount"
-                  disabled={frozen}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       updateSandboxDoc((d) => {
@@ -181,7 +149,6 @@ export const WhatIfBar: React.FC = () => {
                     step={25}
                     value={p0.monthlySpendingAllowance}
                     aria-label={`${p0.name}'s monthly spending allowance`}
-                    disabled={frozen}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       updateSandboxDoc((d) => {
@@ -211,7 +178,6 @@ export const WhatIfBar: React.FC = () => {
                     step={25}
                     value={p1.monthlySpendingAllowance}
                     aria-label={`${p1.name}'s monthly spending allowance`}
-                    disabled={frozen}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       updateSandboxDoc((d) => {
@@ -241,7 +207,6 @@ export const WhatIfBar: React.FC = () => {
                     step={50}
                     value={p0Paycheck.amount}
                   aria-label="First paycheck"
-                  disabled={frozen}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       updateSandboxDoc((d) => {
@@ -271,7 +236,6 @@ export const WhatIfBar: React.FC = () => {
                     step={50}
                     value={p1Paycheck.amount}
                   aria-label="Second paycheck"
-                  disabled={frozen}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       updateSandboxDoc((d) => {
@@ -301,7 +265,10 @@ export const WhatIfBar: React.FC = () => {
               <span className="block text-slate-600 dark:text-slate-300 tabular-nums">
                 {fmtSignedCurrency(allowanceDelta)}/mo after allowance · {fmtSignedCurrency(reserveDelta)}/mo reserves
               </span>
-              {sandboxConflict && <span className="block">Sheet changed. Reset to review the new budget.</span>}
+              <span className="block text-amber-700/80 dark:text-amber-300/80">
+                Temporary scenario · changes won&apos;t be saved
+              </span>
+              {sandboxConflict && <span className="block">Sheet updated. Reset to use the latest budget.</span>}
               {activeDoc.people.some((person) => person.expenses.some((expense) => expense.amountReadOnly)) && (
                 <span className="block">Custom formulas use their last confirmed amounts.</span>
               )}
@@ -321,32 +288,20 @@ export const WhatIfBar: React.FC = () => {
               <SlidersHorizontal className="w-3.5 h-3.5" />
               Levers
             </button>
-            {(sandboxDiff.ops.length > 0 || sandboxConflict) && (
-              <>
-                <button
-                  type="button"
-                  onClick={resetSandbox}
-                  disabled={frozen}
-                  aria-label="Reset sandbox changes"
-                  className="p-1.5 rounded-xl bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setCommitErr(null); setReview(structuredClone(sandboxDiff)); }}
-                  disabled={frozen || sandboxConflict || !canWrite}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Save ({sandboxDiff.ops.length})
-                </button>
-              </>
+            {(sandboxHasChanges || sandboxConflict) && (
+              <button
+                type="button"
+                onClick={resetSandbox}
+                aria-label="Reset What-If scenario"
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </button>
             )}
             <button
               type="button"
               onClick={toggleSandbox}
-              disabled={frozen}
               aria-label="Exit What-If mode"
               className="p-1.5 rounded-xl bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200 cursor-pointer"
             >
@@ -355,71 +310,6 @@ export const WhatIfBar: React.FC = () => {
           </div>
         </div>
       </div>
-
-      </aside>
-
-      {/* Review & Save Confirmation Modal */}
-      {review && (
-        <ModalSheet titleId="what-if-review-title" onClose={() => setReview(null)} busy={committing}
-          className="sheet-panel surface-card rounded-t-3xl md:rounded-3xl p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 id="what-if-review-title" className="text-base font-bold">Review What-If changes</h3>
-              <button
-                type="button"
-                onClick={() => setReview(null)}
-                disabled={committing}
-                aria-label="Close review"
-                className="w-8 h-8 rounded-full surface-elevated flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {config?.mode === 'demo' ? 'Changes apply to this demo session.' : 'Review the changes that will be saved together to Google Sheets.'}
-            </p>
-            <ul className="max-h-56 overflow-y-auto space-y-1.5">
-              {review.summaries.map((line, i) => (
-                <li key={i} className="text-xs px-3 py-2 rounded-xl surface-elevated tabular-nums">
-                  {line}
-                </li>
-              ))}
-            </ul>
-            {sandboxConflict && (
-              <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
-                The sheet changed after this draft started. Return to What-If and reset the draft to use the latest budget.
-              </p>
-            )}
-            {commitErr && (
-              <div role="alert" className="text-xs text-rose-500 bg-rose-500/10 rounded-xl px-3 py-2">{commitErr}</div>
-            )}
-            {syncNotice && <p role="status" className="text-xs">{syncNotice}</p>}
-            {(syncStatus === 'unknown' || syncStatus === 'error') && (
-              <button type="button" className="underline text-sm" onClick={async () => {
-                const result = await refreshNow();
-                if (result) setCommitErr(null);
-              }}>{syncStatus === 'unknown' ? 'Check previous save' : 'Refresh sheet'}</button>
-            )}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setReview(null)}
-                disabled={committing}
-                className="flex-1 min-h-[46px] rounded-2xl surface-elevated text-sm font-semibold cursor-pointer"
-              >
-                Keep Editing
-              </button>
-              <button
-                type="button"
-                disabled={frozen || !canWrite || sandboxConflict}
-                onClick={handleCommit}
-                className="flex-1 min-h-[46px] rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                {committing && <Loader2 className="w-4 h-4 animate-spin" />}
-                {config?.mode === 'demo' ? 'Apply to demo' : 'Save to Sheet'}
-              </button>
-            </div>
-        </ModalSheet>
-      )}
-    </>
+    </aside>
   );
 };

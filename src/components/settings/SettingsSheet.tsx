@@ -20,7 +20,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
     lastSyncedAt,
     refreshNow,
     syncStatus,
-    sandboxDiff,
+    sandboxHasChanges,
     disconnect,
     generateSetupLink,
   } = useBudget();
@@ -160,7 +160,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
         <button
           type="button"
           onClick={() => {
-            if (sandboxDiff.ops.length && !window.confirm('Disconnect and discard the What-If draft?')) return;
+            if (sandboxHasChanges && !window.confirm('Disconnect and clear the temporary What-If scenario?')) return;
             disconnect();
             onClose();
           }}

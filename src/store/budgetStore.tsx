@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { commitMutations, deploymentId, readAllBudget, reconcileMutation, SheetsError, validDeviceKey } from '../api/sheetsClient';
 import { computeBudget } from '../engine/calculator';
 import { createDemoBudget } from '../engine/demoData';
-import { buildSandboxDiff, type SandboxDiffResult } from '../engine/sandboxDiff';
+import { buildSandboxDiff } from '../engine/sandboxDiff';
 import type { BudgetDocument, ComputedBudget, MutationOp, TabId, ThemeMode } from '../engine/types';
 
 const PREFS_KEY = 'sb_prefs_v1';
@@ -49,11 +49,10 @@ interface BudgetContextValue {
   canWrite: boolean;
   sandboxActive: boolean;
   sandboxConflict: boolean;
-  sandboxDiff: SandboxDiffResult;
+  sandboxHasChanges: boolean;
   toggleSandbox: () => void;
   resetSandbox: () => void;
   updateSandboxDoc: (updater: (draft: BudgetDocument) => void) => void;
-  commitSandbox: (review: SandboxDiffResult) => Promise<void>;
   connectLive: (url: string, key: string) => Promise<void>;
   startDemo: () => void;
   disconnect: () => void;
@@ -136,7 +135,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const request = useRef<AbortController | null>(null);
   const liveRef = useRef<Snapshot | null>(null);
   const activeSave = useRef<string | null>(null);
-  const draftSave = useRef<string | null>(null);
   const writeBlocked = useRef(false);
 
   useEffect(() => {
@@ -173,7 +171,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     request.current = null;
     connection.current = next;
     activeSave.current = null;
-    draftSave.current = null;
     writeBlocked.current = false;
     setConfig(next);
     setSnapshot(null);
@@ -215,7 +212,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             notice = 'The previous save was confirmed.';
             if (!current()) return;
             resolution = 'committed';
-            if (draftSave.current === id) setSandbox(null);
           } catch (err) {
             if (!(err instanceof SheetsError) || !['SAVE_CANCELLED', 'REQUEST_EXPIRED'].includes(err.code)) throw err;
             if (!current()) return;
@@ -226,7 +222,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setSyncNotice(notice);
           forgetPendingSave(cfg.url, id);
           activeSave.current = null;
-          draftSave.current = null;
         }
         snapshot ??= await readAllBudget(cfg.url, cfg.key, signal);
         if (!current()) return;
@@ -295,7 +290,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSetupPrefillUrl('');
   }
 
-  async function save(cfg: Connection, ops: MutationOp[], base: BudgetDocument, isDraft = false): Promise<void> {
+  async function save(cfg: Connection, ops: MutationOp[], base: BudgetDocument): Promise<void> {
     if (!base.revision || liveRef.current?.data.revision !== base.revision) throw new SheetsError('CONFLICT');
     if (!navigator.onLine || writeBlocked.current || activeSave.current || pendingSave(cfg.url)) {
       throw new Error('Refresh the workbook and check any pending save before editing.');
@@ -308,7 +303,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       throw new Error('Enable browser session storage so this device can recover an interrupted save.');
     }
     activeSave.current = id;
-    if (isDraft) draftSave.current = id;
     await run(cfg, async (signal, current) => {
       setSyncStatus('saving');
       setSyncError(null);
@@ -318,7 +312,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (!current()) return;
         forgetPendingSave(cfg.url, id);
         activeSave.current = null;
-        draftSave.current = null;
         if (result.snapshot) {
           setSnapshot(result.snapshot);
           setSyncStatus('idle');
@@ -334,7 +327,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (err instanceof SheetsError && definiteRejections.has(err.code)) {
           forgetPendingSave(cfg.url, id);
           activeSave.current = null;
-          draftSave.current = null;
           setSyncStatus('error');
           setSyncError(err.message);
           throw err;
@@ -352,12 +344,14 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const sandboxBase = sandbox?.base;
   const sandboxBaseComputed = useMemo(() => sandboxBase ? computeBudget(sandboxBase) : null, [sandboxBase]);
   const activeComputed = useMemo(() => activeDoc && computeBudget(activeDoc), [activeDoc]);
-  const sandboxDiff = useMemo(() => sandbox ? buildSandboxDiff(sandbox.base, sandbox.draft) : { ops: [], summaries: [] }, [sandbox]);
+  const sandboxHasChanges = useMemo(
+    () => (sandbox ? buildSandboxDiff(sandbox.base, sandbox.draft).ops.length > 0 : false),
+    [sandbox]
+  );
   const sandboxConflict = !!sandbox && (sandbox.base.revision ?? sandbox.base) !== (liveDoc?.revision ?? liveDoc);
   const canWrite = syncStatus === 'idle' && (config?.mode === 'demo' || (!!config && !isOffline));
 
   function updateSandboxDoc(updater: (draft: BudgetDocument) => void) {
-    if (activeSave.current) return;
     setSandbox((current) => {
       if (!current) return null;
       const draft = structuredClone(current.draft);
@@ -367,16 +361,14 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }
 
   function resetSandbox() {
-    if (activeSave.current) return;
-    if (sandboxDiff.ops.length && !window.confirm('Discard the unsaved What-If changes?')) return;
+    if (sandboxHasChanges && !window.confirm('Reset this temporary What-If scenario?')) return;
     const base = liveRef.current?.data;
     if (base) setSandbox({ base, draft: structuredClone(base) });
   }
 
   function toggleSandbox() {
-    if (activeSave.current) return;
     if (sandbox) {
-      if (sandboxDiff.ops.length && !window.confirm('Discard the unsaved What-If changes?')) return;
+      if (sandboxHasChanges && !window.confirm('Exit What-If and clear this temporary scenario?')) return;
       setSandbox(null);
     } else {
       const base = liveRef.current?.data;
@@ -387,7 +379,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   async function applyEdit(updater: (draft: BudgetDocument) => void, openedFrom: BudgetDocument) {
     if (!config || connection.current !== config || !liveRef.current) throw new Error('Reconnect to the sheet.');
     if (sandbox) {
-      if (openedFrom !== sandbox.draft || activeSave.current) throw new SheetsError('CONFLICT');
+      if (openedFrom !== sandbox.draft) throw new SheetsError('CONFLICT');
       updateSandboxDoc(updater);
     } else if (config.mode === 'demo') {
       const data = structuredClone(liveRef.current.data);
@@ -399,14 +391,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const { ops } = buildSandboxDiff(openedFrom, proposal);
       if (ops.length) await save(config, ops, openedFrom);
     }
-  }
-
-  async function commitSandbox(review: SandboxDiffResult) {
-    if (!config || !sandbox || !review.ops.length) return;
-    if (sandboxConflict || JSON.stringify(review.ops) !== JSON.stringify(sandboxDiff.ops)) throw new SheetsError('CONFLICT');
-    if (config.mode === 'demo') setSnapshot({ data: sandbox.draft, fetchedAt: new Date().toISOString() });
-    else await save(config, review.ops, sandbox.base, true);
-    if (connection.current === config) setSandbox(null);
   }
 
   function generateSetupLink() {
@@ -421,7 +405,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setDefaultTab: (defaultTab) => setPrefs((current) => ({ ...current, defaultTab })),
     liveDoc, activeDoc, sandboxBaseComputed, activeComputed, syncStatus, syncError, syncNotice,
     lastSyncedAt: live?.fetchedAt ?? null, isOffline, canWrite, sandboxActive: !!sandbox,
-    sandboxConflict, sandboxDiff, toggleSandbox, resetSandbox, updateSandboxDoc, commitSandbox,
+    sandboxConflict, sandboxHasChanges, toggleSandbox, resetSandbox, updateSandboxDoc,
     connectLive, startDemo, disconnect, refreshNow: async () => config ? refresh(config) : undefined,
     applyEdit, generateSetupLink,
   }}>{children}</BudgetContext.Provider>;

@@ -5,9 +5,17 @@ import { createDemoBudget } from '../src/engine/demoData';
 import { computeBudget } from '../src/engine/calculator';
 import { HouseholdView } from '../src/views/HouseholdView';
 import { PersonBudgetView } from '../src/views/PersonBudgetView';
-import { EditBottomSheet } from '../src/components/editors/EditBottomSheet';
-import { SearchFilterModal } from '../src/components/search/SearchFilterModal';
-import { WhatIfBar } from '../src/components/sandbox/WhatIfBar';
+import { MoneyFlowCanvas } from '../src/components/canvas/MoneyFlowCanvas';
+import {
+  applyExpenseAmountUpdate,
+  createExpenseAmountState,
+  EditBottomSheet,
+  editExpenseAmountState,
+  switchExpenseUnitState,
+} from '../src/components/editors/EditBottomSheet';
+import { buildSearchRows, filterSearchRows, SearchFilterModal } from '../src/components/search/SearchFilterModal';
+import { hasReadOnlyFormulas, WhatIfBar } from '../src/components/sandbox/WhatIfBar';
+import { buildSandboxDiff } from '../src/engine/sandboxDiff';
 
 const state = vi.hoisted(() => ({}));
 vi.mock('../src/store/budgetStore', () => ({ useBudget: () => state }));
@@ -233,4 +241,148 @@ it('separates third-person electric and gas from the shared utilities card and f
   expect(centsP3Section).toContain('$85.25');
   expect(centsP3Section).toContain('$52.50');
   expect(centsP3Section).toContain('$192.75/mo');
+});
+
+it('preserves original expense amount across Weekly/Monthly toggles until edited', () => {
+  const base = createDemoBudget();
+  const phone = base.people[0].expenses.find((e) => e.name === 'Phone');
+  phone.amount = 20;
+
+  let amountState = createExpenseAmountState(String(Number(phone.amount.toFixed(2))), false, true);
+  amountState = switchExpenseUnitState(amountState, true);
+  expect(amountState.amountStr).toBe('4.62');
+  expect(amountState.isWeekly).toBe(true);
+  amountState = switchExpenseUnitState(amountState, false);
+  expect(amountState.amountStr).toBe('20');
+  expect(amountState.isWeekly).toBe(false);
+
+  const renamed = structuredClone(base);
+  const renamedPhone = renamed.people[0].expenses.find((e) => e.id === phone.id);
+  renamedPhone.name = 'Phone plan';
+  applyExpenseAmountUpdate(renamedPhone, amountState, false);
+  expect(buildSandboxDiff(base, renamed).ops).toEqual([
+    { type: 'updateExpense', personIndex: 0, row: phone.row, name: 'Phone plan' },
+  ]);
+
+  // Weekly -> Monthly -> Weekly round-trip preserves exact weekly amount
+  let weeklyState = createExpenseAmountState('10', true, true);
+  weeklyState = switchExpenseUnitState(weeklyState, false);
+  expect(weeklyState.amountStr).toBe('43.33');
+  weeklyState = switchExpenseUnitState(weeklyState, true);
+  expect(weeklyState.amountStr).toBe('10');
+
+  // Editing amount updates the anchor to the edited unit/value
+  let edited = createExpenseAmountState('20', false, true);
+  edited = switchExpenseUnitState(edited, true);
+  edited = editExpenseAmountState(edited, '5');
+  edited = switchExpenseUnitState(edited, false);
+  expect(edited.amountStr).toBe('21.67');
+  edited = switchExpenseUnitState(edited, true);
+  expect(edited.amountStr).toBe('5');
+});
+
+it('renders matching payable net positions and transfers in MoneyFlowCanvas', () => {
+  const doc = createDemoBudget();
+  doc.people[0].expenses.push(
+    {
+      id: 'exp-wk-m', row: 90, name: 'Coffee (Pay Morgan)', amount: (10 * 52) / 12,
+      formula: '=10*52/12', weeklyAmount: 10, category: 'Food', account: 'Mortgage', linked: false, linkedTarget: null,
+    },
+    {
+      id: 'exp-wk-t', row: 91, name: 'Snacks (Pay Taylor)', amount: (10 * 52) / 12,
+      formula: '=10*52/12', weeklyAmount: 10, category: 'Food', account: 'Mortgage', linked: false, linkedTarget: null,
+    }
+  );
+  const computed = computeBudget(doc);
+  const html = render(MoneyFlowCanvas, { computed, onSelectPerson: vi.fn(), onEditBillGroup: vi.fn() });
+  expect(html).toContain('Alex pays $139.67 net');
+  expect(html).not.toContain('$139.68');
+  expect(html).toContain('Morgan pays $205.66 net');
+  expect(html).toContain('Taylor receives $345.33 net');
+});
+
+it('includes expense.payeeName in text search so discounts are not dropped', () => {
+  const rows = buildSearchRows(computeBudget(createDemoBudget()));
+  const baseFilters = {
+    query: '',
+    personFilter: 0,
+    categoryFilter: null,
+    accountFilter: null,
+    payeeFilter: null,
+    sourceFilter: 'insurance',
+  };
+
+  const byPayeeChip = filterSearchRows(rows, { ...baseFilters, payeeFilter: 'Taylor' });
+  expect(byPayeeChip.map((r) => r.expense.name)).toContain('Multi-Car Discount');
+  expect(byPayeeChip).toHaveLength(3);
+  expect(byPayeeChip.reduce((s, r) => s + r.expense.computedAmount, 0)).toBe(240);
+
+  const byPayeeChipAndText = filterSearchRows(rows, { ...baseFilters, payeeFilter: 'Taylor', query: 'Taylor' });
+  expect(byPayeeChipAndText.map((r) => r.expense.name)).toContain('Multi-Car Discount');
+  expect(byPayeeChipAndText).toHaveLength(3);
+  expect(byPayeeChipAndText.reduce((s, r) => s + r.expense.computedAmount, 0)).toBe(240);
+
+  const byTextOnly = filterSearchRows(rows, { ...baseFilters, query: 'Taylor' });
+  expect(byTextOnly.map((r) => r.expense.name)).toContain('Multi-Car Discount');
+  expect(byTextOnly).toHaveLength(3);
+  expect(byTextOnly.reduce((s, r) => s + r.expense.computedAmount, 0)).toBe(240);
+});
+
+it('shows the What-If frozen formula warning for read-only amounts in any budget section', () => {
+  const base = createDemoBudget();
+  Object.assign(state, {
+    sandboxActive: true,
+    sandboxConflict: false,
+    sandboxHasChanges: false,
+    sandboxBaseComputed: computeBudget(base),
+    updateSandboxDoc: vi.fn(),
+    resetSandbox: vi.fn(),
+    toggleSandbox: vi.fn(),
+  });
+
+  state.activeDoc = structuredClone(base);
+  state.activeComputed = computeBudget(state.activeDoc);
+  expect(hasReadOnlyFormulas(state.activeDoc)).toBe(false);
+  expect(render(WhatIfBar)).not.toContain('Custom formulas use their last confirmed amounts.');
+
+  const sections = [
+    (d) => { d.people[0].incomeItems[0].amountReadOnly = true; },
+    (d) => { d.people[0].insuranceItems[0].amountReadOnly = true; },
+    (d) => { d.people[0].monthlySubscriptions[0].amountReadOnly = true; },
+    (d) => { d.people[0].yearlySubscriptions[0].amountReadOnly = true; },
+    (d) => { d.people[0].yearlyBills[0].amountReadOnly = true; },
+    (d) => { d.people[0].expenses[3].amountReadOnly = true; },
+  ];
+  for (const markReadOnly of sections) {
+    const doc = structuredClone(base);
+    markReadOnly(doc);
+    state.activeDoc = doc;
+    state.activeComputed = computeBudget(doc);
+    expect(hasReadOnlyFormulas(doc)).toBe(true);
+    expect(render(WhatIfBar)).toContain('Custom formulas use their last confirmed amounts.');
+  }
+});
+
+it('shows Income Sources on the allowance budget only when multiple income rows exist', () => {
+  const singleIncome = render(PersonBudgetView, { personIndex: 1, onOpenEditor: vi.fn() });
+  expect(singleIncome).not.toContain('Income Sources');
+  expect(singleIncome).not.toContain('<aside');
+
+  const multi = structuredClone(state.activeDoc);
+  multi.people[1].incomeItems = [
+    { id: 'inc-1-2', row: 2, name: 'Salary', amount: 1100 },
+    { id: 'inc-1-3', row: 3, name: 'Side job', amount: 125 },
+  ];
+  state.activeDoc = multi;
+  state.activeComputed = computeBudget(multi);
+
+  const allowanceView = render(PersonBudgetView, { personIndex: 1, onOpenEditor: vi.fn() });
+  expect(allowanceView).toContain('$1,225');
+  expect(allowanceView).toContain('Income Sources');
+  expect(allowanceView).toContain('Salary');
+  expect(allowanceView).toContain('$1,100.00');
+  expect(allowanceView).toContain('Side job');
+  expect(allowanceView).toContain('$125.00');
+  expect(allowanceView).not.toContain('Auto Insurance Breakdown');
+  expect(allowanceView).not.toContain('Yearly Bills');
 });

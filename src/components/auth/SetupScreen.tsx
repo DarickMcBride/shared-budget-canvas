@@ -1,44 +1,127 @@
-import React, { useState } from 'react';
+import React, { useReducer, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Link2, Loader2, Sparkles } from 'lucide-react';
 import { deploymentId, validDeviceKey } from '../../api/sheetsClient';
 import { useBudget } from '../../store/budgetStore';
 
+export interface SetupFormState {
+  url: string;
+  editingUrl: boolean;
+  key: string;
+  showKey: boolean;
+  trusted: boolean;
+  ownerDeployment: string;
+  error: string | null;
+}
+
+export type SetupFormAction =
+  | { type: 'startEditingUrl' }
+  | { type: 'cancelEditingUrl'; savedBridgeUrl: string }
+  | { type: 'forgetUrl' }
+  | { type: 'setUrl'; url: string }
+  | { type: 'setKey'; key: string }
+  | { type: 'toggleShowKey' }
+  | { type: 'setTrusted'; trusted: boolean }
+  | { type: 'setOwnerDeployment'; ownerDeployment: string }
+  | { type: 'setError'; error: string | null };
+
+export function createInitialSetupState(savedBridgeUrl: string, incomingSetupUrl: string): SetupFormState {
+  return {
+    url: incomingSetupUrl || savedBridgeUrl,
+    editingUrl: !savedBridgeUrl || !!incomingSetupUrl,
+    key: '',
+    showKey: false,
+    trusted: false,
+    ownerDeployment: '',
+    error: null,
+  };
+}
+
+export function setupFormReducer(state: SetupFormState, action: SetupFormAction): SetupFormState {
+  switch (action.type) {
+    case 'startEditingUrl':
+      return { ...state, editingUrl: true };
+    case 'cancelEditingUrl': {
+      const destinationChanged = state.url.trim() !== action.savedBridgeUrl.trim();
+      return {
+        ...state,
+        url: action.savedBridgeUrl,
+        editingUrl: false,
+        trusted: false,
+        ownerDeployment: '',
+        error: null,
+        ...(destinationChanged ? { key: '', showKey: false } : {}),
+      };
+    }
+    case 'forgetUrl':
+      return {
+        ...state,
+        url: '',
+        editingUrl: true,
+        key: '',
+        showKey: false,
+        trusted: false,
+        ownerDeployment: '',
+        error: null,
+      };
+    case 'setUrl': {
+      if (action.url === state.url) return state;
+      return {
+        ...state,
+        url: action.url,
+        trusted: false,
+        ownerDeployment: '',
+        key: '',
+        showKey: false,
+        error: null,
+      };
+    }
+    case 'setKey':
+      return { ...state, key: action.key };
+    case 'toggleShowKey':
+      return { ...state, showKey: !state.showKey };
+    case 'setTrusted':
+      return { ...state, trusted: action.trusted };
+    case 'setOwnerDeployment':
+      return { ...state, ownerDeployment: action.ownerDeployment };
+    case 'setError':
+      return { ...state, error: action.error };
+  }
+}
+
 export const SetupScreen: React.FC = () => {
   const { connectLive, startDemo, setupPrefillUrl, savedBridgeUrl, forgetSavedBridgeUrl, syncError } = useBudget();
   const incomingSetupUrl = setupPrefillUrl && setupPrefillUrl !== savedBridgeUrl ? setupPrefillUrl : '';
-  const [url, setUrl] = useState(() => incomingSetupUrl || savedBridgeUrl);
-  const [editingUrl, setEditingUrl] = useState(() => !savedBridgeUrl || !!incomingSetupUrl);
-  const [key, setKey] = useState('');
-  const [trusted, setTrusted] = useState(false);
-  const [ownerDeployment, setOwnerDeployment] = useState('');
-  const trimmedUrl = url.trim();
+  const [state, dispatch] = useReducer(
+    setupFormReducer,
+    { savedBridgeUrl, incomingSetupUrl },
+    ({ savedBridgeUrl: saved, incomingSetupUrl: incoming }) => createInitialSetupState(saved, incoming)
+  );
+  const trimmedUrl = state.url.trim();
   const destination = deploymentId(trimmedUrl);
   const usingSavedUrl = !!savedBridgeUrl && !incomingSetupUrl && trimmedUrl === savedBridgeUrl;
   const needsOwnerId = !!incomingSetupUrl && trimmedUrl === incomingSetupUrl;
   const deploymentVerified = !!destination && (
-    usingSavedUrl ? true : needsOwnerId ? ownerDeployment.trim() === destination : trusted
+    usingSavedUrl ? true : needsOwnerId ? state.ownerDeployment.trim() === destination : state.trusted
   );
   const looksLikeSheetUrl = /^https?:\/\/docs\.google\.com\/spreadsheets\//i.test(trimmedUrl);
-  const [showKey, setShowKey] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deploymentVerified) {
-      setError('Verify the Apps Script deployment with your workbook owner first.');
+      dispatch({ type: 'setError', error: 'Verify the Apps Script deployment with your workbook owner first.' });
       return;
     }
-    if (!validDeviceKey(key.trim())) {
-      setError('Enter the device key provided by your workbook owner.');
+    if (!validDeviceKey(state.key.trim())) {
+      dispatch({ type: 'setError', error: 'Enter the device key provided by your workbook owner.' });
       return;
     }
     setLoading(true);
-    setError(null);
+    dispatch({ type: 'setError', error: null });
     try {
-      await connectLive(trimmedUrl, key.trim());
+      await connectLive(trimmedUrl, state.key.trim());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to connect to Google Sheets.');
+      dispatch({ type: 'setError', error: err instanceof Error ? err.message : 'Unable to connect to Google Sheets.' });
     } finally {
       setLoading(false);
     }
@@ -67,16 +150,11 @@ export const SetupScreen: React.FC = () => {
                 Apps Script Web App URL
               </label>
               {savedBridgeUrl && !incomingSetupUrl && (
-                editingUrl ? (
+                state.editingUrl ? (
                   <div className="flex items-center gap-2 text-xs">
                     <button
                       type="button"
-                      onClick={() => {
-                        setUrl(savedBridgeUrl);
-                        setEditingUrl(false);
-                        setTrusted(false);
-                        setError(null);
-                      }}
+                      onClick={() => dispatch({ type: 'cancelEditingUrl', savedBridgeUrl })}
                       className="text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 font-medium cursor-pointer"
                     >
                       Cancel
@@ -85,9 +163,7 @@ export const SetupScreen: React.FC = () => {
                       type="button"
                       onClick={() => {
                         forgetSavedBridgeUrl();
-                        setUrl('');
-                        setTrusted(false);
-                        setError(null);
+                        dispatch({ type: 'forgetUrl' });
                       }}
                       className="text-rose-500 hover:text-rose-400 font-medium cursor-pointer"
                     >
@@ -99,7 +175,7 @@ export const SetupScreen: React.FC = () => {
                     <span className="text-emerald-600 dark:text-emerald-400 font-medium">Saved on this device</span>
                     <button
                       type="button"
-                      onClick={() => setEditingUrl(true)}
+                      onClick={() => dispatch({ type: 'startEditingUrl' })}
                       className="text-sky-600 dark:text-sky-400 hover:underline font-medium cursor-pointer"
                     >
                       Change
@@ -112,15 +188,15 @@ export const SetupScreen: React.FC = () => {
               id="bridge-url"
               name="username"
               type="url"
-              value={url}
-              readOnly={!editingUrl}
-              onChange={(e) => { setUrl(e.target.value); setTrusted(false); }}
+              value={state.url}
+              readOnly={!state.editingUrl}
+              onChange={(e) => dispatch({ type: 'setUrl', url: e.target.value })}
               placeholder="https://script.google.com/macros/s/.../exec"
               autoComplete="username"
               autoCapitalize="none"
               spellCheck={false}
               className={`w-full rounded-2xl surface-elevated px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/50 ${
-                !editingUrl ? 'opacity-80 text-xs truncate' : ''
+                !state.editingUrl ? 'opacity-80 text-xs truncate' : ''
               }`}
             />
             {looksLikeSheetUrl && (
@@ -133,12 +209,12 @@ export const SetupScreen: React.FC = () => {
           {!usingSavedUrl && (needsOwnerId ? (
             <label className="block text-sm">
               Deployment ID from your workbook owner
-              <input className="mt-1 w-full rounded-xl surface-elevated px-3 py-2" value={ownerDeployment}
-                onChange={(event) => setOwnerDeployment(event.target.value)} autoCapitalize="none" spellCheck={false} />
+              <input className="mt-1 w-full rounded-xl surface-elevated px-3 py-2" value={state.ownerDeployment}
+                onChange={(event) => dispatch({ type: 'setOwnerDeployment', ownerDeployment: event.target.value })} autoCapitalize="none" spellCheck={false} />
             </label>
           ) : (
             <label className="flex gap-2 text-sm">
-              <input type="checkbox" checked={trusted} onChange={(event) => setTrusted(event.target.checked)} />
+              <input type="checkbox" checked={state.trusted} onChange={(event) => dispatch({ type: 'setTrusted', trusted: event.target.checked })} />
               I copied this deployment URL from my workbook owner or Apps Script.
             </label>
           ))}
@@ -150,11 +226,12 @@ export const SetupScreen: React.FC = () => {
             </label>
             <div className="relative">
               <input
+                key={destination || 'none'}
                 id="device-key"
                 name="password"
-                type={showKey ? 'text' : 'password'}
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
+                type={state.showKey ? 'text' : 'password'}
+                value={state.key}
+                onChange={(e) => dispatch({ type: 'setKey', key: e.target.value })}
                 placeholder="Enter device key"
                 autoComplete="current-password"
                 autoCapitalize="none"
@@ -164,18 +241,19 @@ export const SetupScreen: React.FC = () => {
               />
               <button
                 type="button"
-                onClick={() => setShowKey((s) => !s)}
-                aria-label={showKey ? 'Hide device key' : 'Show device key'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-200"
+                disabled={!deploymentVerified}
+                onClick={() => dispatch({ type: 'toggleShowKey' })}
+                aria-label={state.showKey ? 'Hide device key' : 'Show device key'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-200 disabled:opacity-40"
               >
-                {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {state.showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
-          {(error || syncError) && (
+          {(state.error || syncError) && (
             <div role="alert" className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-500 dark:text-rose-300">
-              {error || syncError}
+              {state.error || syncError}
             </div>
           )}
 

@@ -82,11 +82,18 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
     lp.expenses.forEach((le) => {
       const de = draftExpById.get(le.id);
       if (!de) {
+        const amtLabel = le.weeklyAmount !== null ? `${fmt(le.weeklyAmount)}/wk` : `${fmt(le.amount)}/mo`;
+        const details = [
+          amtLabel,
+          le.account,
+          le.chargeDate ? `clears date ${le.chargeDate}` : null,
+          `row ${le.row}`,
+        ].filter(Boolean).join(', ');
         deleteOps.push({
           personIndex: idx,
           row: le.row,
           op: { type: 'deleteExpense', personIndex: idx, row: le.row },
-          summary: `${dp.name}: Delete "${le.name}" (${fmt(le.amount)})`,
+          summary: `${dp.name}: Delete "${le.name}" (${details})`,
         });
       } else {
         const changes: string[] = [];
@@ -136,13 +143,13 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
     });
 
     // Sub-item sections (Yearly Subs, Yearly Bills, Insurance)
-    const sections: { key: SubSectionType; label: string }[] = [
-      { key: 'monthlySubscriptions', label: 'Monthly Subscription' },
-      { key: 'yearlySubscriptions', label: 'Yearly Sub' },
-      { key: 'yearlyBills', label: 'Yearly Bill' },
-      { key: 'insurance', label: 'Insurance' },
+    const sections: { key: SubSectionType; label: string; unit: '/mo' | '/yr' }[] = [
+      { key: 'monthlySubscriptions', label: 'Monthly Subscription', unit: '/mo' },
+      { key: 'yearlySubscriptions', label: 'Yearly Sub', unit: '/yr' },
+      { key: 'yearlyBills', label: 'Yearly Bill', unit: '/yr' },
+      { key: 'insurance', label: 'Insurance', unit: '/mo' },
     ];
-    sections.forEach(({ key, label }) => {
+    sections.forEach(({ key, label, unit }) => {
       const lList = key === 'insurance' ? lp.insuranceItems : lp[key];
       const dList = key === 'insurance' ? dp.insuranceItems : dp[key];
       const dMap = new Map(dList.map((x) => [x.id, x]));
@@ -151,11 +158,17 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
       lList.forEach((li) => {
         const di = dMap.get(li.id);
         if (!di) {
+          const details = [
+            `${fmt(li.amount)}${unit}`,
+            li.account,
+            li.chargeDate ? `clears date ${li.chargeDate}` : null,
+            `row ${li.row}`,
+          ].filter(Boolean).join(', ');
           deleteOps.push({
             personIndex: idx,
             row: li.row,
             op: { type: 'deleteSubItem', personIndex: idx, section: key, row: li.row },
-            summary: `${dp.name} (${label}): Delete "${li.name}"`,
+            summary: `${dp.name} (${label}): Delete "${li.name}" (${details})`,
           });
         } else {
           const changes: string[] = [];

@@ -35,11 +35,82 @@ function applyPayeeTag(name: string, payee: string | null): string {
   return payee ? `${base} (Pay ${payee})` : base;
 }
 
+export interface ExpenseAmountState {
+  amountStr: string;
+  isWeekly: boolean;
+  anchor: { amountStr: string; isWeekly: boolean } | null;
+}
+
+export function createExpenseAmountState(
+  amountStr: string,
+  isWeekly: boolean,
+  hasAnchor = true
+): ExpenseAmountState {
+  return {
+    amountStr,
+    isWeekly,
+    anchor: hasAnchor ? { amountStr, isWeekly } : null,
+  };
+}
+
+export function editExpenseAmountState(
+  state: ExpenseAmountState,
+  nextAmountStr: string
+): ExpenseAmountState {
+  return {
+    amountStr: nextAmountStr,
+    isWeekly: state.isWeekly,
+    anchor: { amountStr: nextAmountStr, isWeekly: state.isWeekly },
+  };
+}
+
+export function switchExpenseUnitState(
+  state: ExpenseAmountState,
+  nextIsWeekly: boolean
+): ExpenseAmountState {
+  if (state.isWeekly === nextIsWeekly) return state;
+  if (state.anchor && state.anchor.isWeekly === nextIsWeekly) {
+    return {
+      ...state,
+      amountStr: state.anchor.amountStr,
+      isWeekly: nextIsWeekly,
+    };
+  }
+  const parsed = state.amountStr.trim() === '' ? NaN : Number(state.amountStr);
+  const converted = Number.isFinite(parsed)
+    ? (nextIsWeekly ? (parsed * 12) / 52 : (parsed * 52) / 12).toFixed(2)
+    : state.amountStr;
+  return {
+    ...state,
+    amountStr: converted,
+    isWeekly: nextIsWeekly,
+  };
+}
+
+export function applyExpenseAmountUpdate(
+  item: ExpenseItem,
+  amountState: ExpenseAmountState,
+  amountReadOnly: boolean
+): void {
+  if (amountReadOnly) return;
+  const parsedNum = amountState.amountStr.trim() === '' ? NaN : Number(amountState.amountStr);
+  const weeklyAmount = amountState.isWeekly ? parsedNum : null;
+  const amount = amountState.isWeekly ? (parsedNum * 52) / 12 : parsedNum;
+  if (
+    item.weeklyAmount !== weeklyAmount ||
+    (weeklyAmount === null && parsedNum !== Number(item.amount.toFixed(2)))
+  ) {
+    item.weeklyAmount = weeklyAmount;
+    item.amount = amount;
+    item.formula = weeklyAmount === null ? null : `=${weeklyAmount}*52/12`;
+  }
+}
+
 export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, openedFrom, onClose }) => {
   const { applyEdit, sandboxActive, canWrite, syncStatus, syncNotice, refreshNow, config, liveDoc } = useBudget();
   const [name, setName] = useState('');
-  const [amountStr, setAmountStr] = useState('');
-  const [isWeekly, setIsWeekly] = useState(false);
+  const [amountState, setAmountState] = useState<ExpenseAmountState>(() => createExpenseAmountState('', false, false));
+  const { amountStr, isWeekly } = amountState;
   const [category, setCategory] = useState('Bills & Services');
   const [account, setAccount] = useState<AccountType>('Mortgage');
   const [payee, setPayee] = useState<string | null>(null);
@@ -55,16 +126,13 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
 
     if (target.kind === 'sharedBill') {
       setName(target.label);
-      setAmountStr(String(target.value));
-      setIsWeekly(false);
+      setAmountState(createExpenseAmountState(String(target.value), false, false));
     } else if (target.kind === 'income') {
       setName(target.item.name);
-      setAmountStr(String(target.item.amount));
-      setIsWeekly(false);
+      setAmountState(createExpenseAmountState(String(target.item.amount), false, false));
     } else if (target.kind === 'allowance') {
       setName('Monthly Spending Allowance');
-      setAmountStr(String(target.amount));
-      setIsWeekly(false);
+      setAmountState(createExpenseAmountState(String(target.amount), false, false));
     } else if (target.kind === 'expense') {
       const others = activeDoc.people
         .filter((p) => p.index !== target.personIndex)
@@ -73,32 +141,27 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
       setName(matchedPayee ? applyPayeeTag(target.item.name, null) : target.item.name);
       setPayee(matchedPayee);
       if (target.item.weeklyAmount !== null) {
-        setIsWeekly(true);
-        setAmountStr(String(target.item.weeklyAmount));
+        setAmountState(createExpenseAmountState(String(target.item.weeklyAmount), true, true));
       } else {
-        setIsWeekly(false);
-        setAmountStr(String(Number(target.item.amount.toFixed(2))));
+        setAmountState(createExpenseAmountState(String(Number(target.item.amount.toFixed(2))), false, true));
       }
       setCategory(target.item.category || 'Bills & Services');
       setAccount(target.item.account || 'Mortgage');
     } else if (target.kind === 'addExpense') {
       const person = activeDoc.people[target.personIndex];
       setName('');
-      setAmountStr('');
-      setIsWeekly(false);
+      setAmountState(createExpenseAmountState('', false, false));
       setCategory(person?.categories[0] || 'Bills & Services');
       setAccount('Mortgage');
       setPayee(null);
     } else if (target.kind === 'subItem') {
       setName(target.item.name);
-      setAmountStr(String(target.item.amount));
+      setAmountState(createExpenseAmountState(String(target.item.amount), false, false));
       setAccount(target.item.account ?? 'Savings');
-      setIsWeekly(false);
     } else if (target.kind === 'addSubItem') {
       setAccount('Savings');
       setName('');
-      setAmountStr('');
-      setIsWeekly(false);
+      setAmountState(createExpenseAmountState('', false, false));
     }
   }, [target, openedFrom]);
 
@@ -166,22 +229,21 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             if (!amountReadOnly) item.amount = parsedNum;
           }
         } else if (target.kind === 'expense' || target.kind === 'addExpense') {
-          const weeklyAmount = isWeekly ? parsedNum : null;
-          const amount = isWeekly ? parsedNum * 52 / 12 : parsedNum;
           const fields = {
             name: cleanName,
             category: p.layout === 'compact' ? null : category,
             account: p.layout === 'detailed' ? account : null,
           };
-          const amountFields = { weeklyAmount, amount, formula: weeklyAmount === null ? null : `=${weeklyAmount}*52/12` };
           if (target.kind === 'expense') {
             const item = p.expenses.find((entry) => entry.id === target.item.id);
             if (item) {
               Object.assign(item, fields);
-              if (!amountReadOnly && (item.weeklyAmount !== weeklyAmount ||
-              (weeklyAmount === null && parsedNum !== Number(item.amount.toFixed(2))))) Object.assign(item, amountFields);
+              applyExpenseAmountUpdate(item, amountState, amountReadOnly);
             }
           } else {
+            const weeklyAmount = isWeekly ? parsedNum : null;
+            const amount = isWeekly ? parsedNum * 52 / 12 : parsedNum;
+            const amountFields = { weeklyAmount, amount, formula: weeklyAmount === null ? null : `=${weeklyAmount}*52/12` };
             p.expenses.push({ ...fields, ...amountFields, id: crypto.randomUUID(), row: -1, linked: false, linkedTarget: null });
           }
           if (fields.category && !p.categories.includes(fields.category)) p.categories.push(fields.category);
@@ -331,12 +393,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
                 <div className="inline-flex p-0.5 rounded-xl surface-elevated text-[11px]">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isWeekly && Number.isFinite(parsedNum)) {
-                        setAmountStr(((parsedNum * 52) / 12).toFixed(2));
-                      }
-                      setIsWeekly(false);
-                    }}
+                    onClick={() => setAmountState((current) => switchExpenseUnitState(current, false))}
                     className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
                       !isWeekly ? 'bg-sky-500 text-slate-950' : 'text-slate-400'
                     }`}
@@ -345,12 +402,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (!isWeekly && Number.isFinite(parsedNum)) {
-                        setAmountStr(((parsedNum * 12) / 52).toFixed(2));
-                      }
-                      setIsWeekly(true);
-                    }}
+                    onClick={() => setAmountState((current) => switchExpenseUnitState(current, true))}
                     className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
                       isWeekly ? 'bg-sky-500 text-slate-950' : 'text-slate-400'
                     }`}
@@ -368,13 +420,16 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
               step="0.01"
               inputMode="decimal"
               value={amountStr}
-              onChange={(e) => setAmountStr(e.target.value)}
+              onChange={(e) => setAmountState((current) => editExpenseAmountState(current, e.target.value))}
               placeholder="0.00"
               className="w-full rounded-2xl surface-elevated px-4 py-3 text-lg font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500/50"
             />
             {!amountReadOnly && target.kind !== 'allowance' && target.kind !== 'sharedBill' && (
               <button type="button" aria-label="Change amount sign" className="surface-elevated text-xs px-2 py-1 rounded-lg"
-                onClick={() => setAmountStr(amountStr.startsWith('-') ? amountStr.slice(1) : amountStr ? '-' + amountStr : '')}>±</button>
+                onClick={() => setAmountState((current) => editExpenseAmountState(
+                  current,
+                  current.amountStr.startsWith('-') ? current.amountStr.slice(1) : current.amountStr ? '-' + current.amountStr : ''
+                ))}>±</button>
             )}
             {amountReadOnly && <p className="text-xs">The spreadsheet controls this amount.</p>}
             {isWeekly && Number.isFinite(parsedNum) && (
@@ -475,7 +530,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             <p className="text-xs text-amber-600 dark:text-amber-300">This row is outside the sheet’s account transfer formulas.</p>
           )}
           {confirmDelete && (target.kind === 'expense' || target.kind === 'subItem') && target.item.chargeDate && (
-            <p className="text-xs">Deleting this entry will also clear its charge date.</p>
+            <p className="text-xs">Deleting this entry will also clear its charge date ({target.item.chargeDate}).</p>
           )}
           {stale && <p role="status" className="text-xs">The sheet changed. Reopen this editor from the current budget.</p>}
           {error && !stale && (

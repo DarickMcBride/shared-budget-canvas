@@ -106,6 +106,8 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
 
   const hasDetailedAllowance = person.layout === 'detailed' && afterAllowanceDisplay !== null;
   const allowanceDecimals = (person.monthlySpendingAllowance || 0) % 1 === 0 ? 0 : 2;
+  const showIncomeSources = person.layout !== 'compact' && rawPerson.incomeItems.length > 1;
+  const showAside = person.layout === 'detailed' || showIncomeSources;
 
   const combinedDisplay =
     cadence === 'monthly'
@@ -418,7 +420,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <section
           className={`${
-            person.layout === 'detailed' ? 'lg:col-span-8' : 'lg:col-span-12'
+            showAside ? 'lg:col-span-8' : 'lg:col-span-12'
           } surface-card rounded-3xl p-4 sm:p-5 space-y-3`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -696,10 +698,10 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
           )}
         </section>
 
-        {/* Detailed Layout: Collapsible Insurance & Yearly Reserves */}
-        {person.layout === 'detailed' && (
+        {/* Sidebar: Income Sources (when multiple) and Detailed Breakdowns */}
+        {showAside && (
           <aside className="lg:col-span-4 space-y-3">
-            {rawPerson.incomeItems.length > 1 && (
+            {showIncomeSources && (
               <div className="surface-card rounded-3xl p-4 space-y-2">
                 <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   Income Sources
@@ -709,10 +711,10 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                     key={inc.id}
                     type="button"
                     onClick={() => onOpenEditor({ kind: 'income', personIndex, item: inc })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between text-xs sm:text-sm cursor-pointer"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between gap-2 text-xs sm:text-sm cursor-pointer"
                   >
-                    <span>{inc.name}</span>
-                    <span className="font-semibold tabular-nums flex items-center gap-1.5">
+                    <span className="truncate text-left">{inc.name}</span>
+                    <span className="font-semibold tabular-nums flex items-center gap-1.5 shrink-0">
                       {fmtCurrency(inc.amount)}
                       <Edit3 className="w-3 h-3 text-slate-400" />
                     </span>
@@ -721,37 +723,41 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
               </div>
             )}
 
-            {renderCollapsibleSubSection(
-              'insurance',
-              'Auto Insurance Breakdown',
-              `${fmtCurrency(person.totalInsurance)}/mo`,
-              null
-            )}
-            {activeDoc.monthlyFirst && renderCollapsibleSubSection(
-              'monthlySubscriptions',
-              'Monthly Subscriptions',
-              `${fmtCurrency(person.monthlySubsTotal)}/mo`,
-              null
-            )}
-            {renderCollapsibleSubSection(
-              'yearlySubscriptions',
-              'Yearly Subscriptions',
-              `${fmtCurrency(person.yearlySubsTotal, 0)}/yr`,
-              person.yearlySubsMonthly
-            )}
-            {renderCollapsibleSubSection(
-              'yearlyBills',
-              'Yearly Bills',
-              `${fmtCurrency(person.yearlyBillsTotal, 0)}/yr`,
-              person.yearlyBillsMonthly
-            )}
+            {person.layout === 'detailed' && (
+              <>
+                {renderCollapsibleSubSection(
+                  'insurance',
+                  'Auto Insurance Breakdown',
+                  `${fmtCurrency(person.totalInsurance)}/mo`,
+                  null
+                )}
+                {activeDoc.monthlyFirst && renderCollapsibleSubSection(
+                  'monthlySubscriptions',
+                  'Monthly Subscriptions',
+                  `${fmtCurrency(person.monthlySubsTotal)}/mo`,
+                  null
+                )}
+                {renderCollapsibleSubSection(
+                  'yearlySubscriptions',
+                  'Yearly Subscriptions',
+                  `${fmtCurrency(person.yearlySubsTotal, 0)}/yr`,
+                  person.yearlySubsMonthly
+                )}
+                {renderCollapsibleSubSection(
+                  'yearlyBills',
+                  'Yearly Bills',
+                  `${fmtCurrency(person.yearlyBillsTotal, 0)}/yr`,
+                  person.yearlyBillsMonthly
+                )}
 
-            <div className="rounded-2xl bg-sky-500/8 border border-sky-500/20 px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-2">
-              <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-              <span>
-                Editing breakdown items updates <strong>Monthly Expenses</strong>, categories, and settlements automatically.
-              </span>
-            </div>
+                <div className="rounded-2xl bg-sky-500/8 border border-sky-500/20 px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                  <span>
+                    Editing breakdown items updates <strong>Monthly Expenses</strong>, categories, and settlements automatically.
+                  </span>
+                </div>
+              </>
+            )}
           </aside>
         )}
       </div>

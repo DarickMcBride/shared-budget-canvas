@@ -4,7 +4,7 @@ Reviewed December 29, 2026 · `main` at `584286ae93e22716ee1bad3819b079c5079a69d
 
 **15 findings across the app and Sheets bridge.** Three are high priority, nine are medium and three are low. The examples below use synthetic households. They do not establish that any live workbook has these problems.
 
-**Status as of December 29, 2026:** All three high-priority findings are complete in the code as of commit `b15e19e`. The nine medium- and three low-priority findings remain open. All 60 local tests pass, including regression coverage for the high-priority fixes. The GitHub Pages workflow for this commit succeeded; the deployment status of the separate Apps Script bridge has not been verified.
+**Status as of December 29, 2026:** All three high-priority findings (H1–H3) and all nine medium-priority findings (M1–M9) are complete in the code. The three low-priority findings (L1–L3) remain open. All 73 local tests pass, including regression coverage for the high- and medium-priority fixes, and the production build (`tsc -b && vite build`) passes. The deployment status of the separate Apps Script bridge has not been verified.
 
 | High-priority finding | Original reproduced impact | Change |
 | --- | --- | --- |
@@ -60,7 +60,9 @@ H1 and H2 were addressed together. The balance check sums opposite sides of the 
 
 ## Medium priority
 
-### M1 · A device key stays filled when changing deployments
+### M1 · A device key stays filled when changing deployments — Complete
+
+**Status.** `SetupScreen` now clears the device key and resets visibility whenever the deployment URL changes, is forgotten, or is cancelled back to a different saved URL, and remounts the key input per deployment destination. Regression tests cover Forget, direct URL edits, and Cancel with a synthetic key.
 
 On a returning visit, fill the key for the saved URL, choose **Change → Forget**, enter a different valid deployment URL and check the trust box. The old key remained filled and enabled. Submitting at that point would pair it with the new URL. The test stopped before submitting to the second destination.
 
@@ -68,7 +70,9 @@ Clear the key and reset its visibility whenever the destination changes or is fo
 
 [URL and key state](src/components/auth/SetupScreen.tsx#L8-L39) · [Change and Forget](src/components/auth/SetupScreen.tsx#L69-L118) · [Key input](src/components/auth/SetupScreen.tsx#L151-L163)
 
-### M2 · Switching between weekly and monthly can change a saved amount
+### M2 · Switching between weekly and monthly can change a saved amount — Complete
+
+**Status.** `EditBottomSheet` now tracks an amount/unit anchor and restores the exact original (or last edited) value when toggling back to that unit. Regression tests cover Monthly → Weekly → Monthly and Weekly → Monthly → Weekly round trips, confirming a rename-only save emits only the name and row identity.
 
 Open the $20 Phone expense in `monthlyFixture()`. Tap **Weekly** and then **Monthly**, rename it to Phone plan and save. The editor converted $20 to $4.62 and back to $20.02. The request included the new amount and the fixture stored $20.02.
 
@@ -76,7 +80,9 @@ Keep the original value and unit until the user edits the amount. A round trip w
 
 [Unit conversion](src/components/editors/EditBottomSheet.tsx#L325-L348) · [Amount update](src/components/editors/EditBottomSheet.tsx#L164-L177)
 
-### M3 · Displayed net positions can disagree with payable transfers
+### M3 · Displayed net positions can disagree with payable transfers — Complete
+
+**Status.** `computeBudget` now derives `settlements.positions` from integer-cent payable transfers in both layouts while preserving unrounded pairwise differences for monthly-first share `CEILING` formulas. Regression tests verify each displayed net position equals incoming minus outgoing transfers and sums to zero.
 
 In the demo, add two $10 weekly expenses to Alex’s budget, one payable to Morgan and one to Taylor. Alex’s transfer amounts are $9.34 and $130.33, totaling $139.67. The net position displays **pays $139.68**. The three displayed positions sum to −$0.01 while the check shows $0.00.
 
@@ -84,7 +90,9 @@ Use the already calculated integer-cent positions for payable amounts in both la
 
 [Rounding](src/engine/calculator.ts#L338-L351) · [Returned positions](src/engine/calculator.ts#L451-L461) · [Settlement display](src/components/canvas/MoneyFlowCanvas.tsx#L370-L389)
 
-### M4 · Searching by payee drops a discount and inflates the result
+### M4 · Searching by payee drops a discount and inflates the result — Complete
+
+**Status.** `SearchFilterModal` now includes `expense.payeeName` in text search filtering. Regression tests verify that filtering Alex’s Auto Insurance by the **Pay Taylor** chip, the `Taylor` text query, or both returns all three rows including the −$70 Multi-Car Discount totaling $240/month.
 
 Open demo search and choose **Alex**, **Auto Insurance** and **Pay Taylor**. The three rows total $240/month. Type `Taylor` in the search box. Only two rows remain, totaling $310/month. The missing −$70 Multi-Car Discount shows Taylor as its payee, but its name omits Taylor.
 
@@ -92,7 +100,9 @@ Include `expense.payeeName` in the text search. Verify that the payee filter and
 
 [Search predicate](src/components/search/SearchFilterModal.tsx#L60-L84) · [Insurance payee](src/engine/calculator.ts#L165-L181)
 
-### M5 · What-If can omit the warning about frozen formulas
+### M5 · What-If can omit the warning about frozen formulas — Complete
+
+**Status.** `WhatIfBar` now checks `amountReadOnly` across income, expenses, insurance, monthly subscriptions, yearly subscriptions, and yearly bills when showing the frozen-formula warning in the What-If status bar (note: What-If saving was removed in `479a1a0`). Regression tests cover every section plus the `monthlyFixture()` `=I2/100` subscription case.
 
 In `monthlyFixture()`, set the Coffee subscription in B28 to `=I2/100` with an evaluated value of $30. Change the $3,000 salary to $3,200 in What-If. Coffee stays at $30 and the preview shows a $200 gain with no formula warning. At the new salary the formula yields $32, so the gain would be $198 with other inputs fixed.
 
@@ -100,7 +110,9 @@ Keeping custom formula results frozen is intentional. The warning checks only th
 
 [What-If warning](src/components/sandbox/WhatIfBar.tsx#L295-L307) · [Protected amounts](apps-script/Code.gs#L591-L604) · [Subscription totals](src/engine/calculator.ts#L76-L98)
 
-### M6 · Different deletions can look identical in What-If review
+### M6 · Different deletions can look identical in What-If review — Complete
+
+**Status.** `buildSandboxDiff` deletion summaries now include amount, unit (`/mo`, `/wk`, or `/yr`), account, cleared charge date, and row number, and `EditBottomSheet` shows the specific charge date being cleared during live deletion confirmation (note: the What-If review/save modal was removed in `479a1a0`). Regression tests verify duplicate-named subscription deletions are clearly distinguishable.
 
 In the monthly-first fixture, give subscriptions on rows 27 and 29 the same name, Streaming. Row 27 costs $12 on Tax and row 29 costs $9.99 on Savings. Create separate drafts deleting one or the other. Both show `Alex (Monthly Subscription): Delete "Streaming"`. The operations target different rows and can also clear different charge dates.
 
@@ -108,7 +120,9 @@ Show the amount, unit, account, date to be cleared and a row identifier where ne
 
 [Deletion summaries](src/engine/sandboxDiff.ts#L151-L159) · [Review list](src/components/sandbox/WhatIfBar.tsx#L377-L386) · [Cleared cells](apps-script/Code.gs#L1191-L1198)
 
-### M7 · Insurance slots can retain the previous item’s charge date
+### M7 · Insurance slots can retain the previous item’s charge date — Complete
+
+**Status.** When the monthly-first insurance section defines a `Charge Date` header in column D, the bridge reads its display value, includes column D in open-slot checks, protects formula dates on delete, and clears literal dates on delete while leaving unrelated column D cells untouched when the header is absent. Regression tests cover all four cases.
 
 On the monthly-first detailed tab, put `Charge Date` in D23 and `15th` in D24 next to Policy. The bridge omitted the date from the item. Delete Policy and add New Plan. The bridge reused row 24 and D24 still contained `15th`. Only A and B participate in insurance reads, slot checks and deletion.
 
@@ -116,7 +130,9 @@ When the insurance section defines a charge-date column, read its display value,
 
 [Date contract](apps-script/APPS_SCRIPT_SETUP.md#L15-L23) · [Reading insurance](apps-script/Code.gs#L629-L640) · [Open slots](apps-script/Code.gs#L669-L675) · [Deletion](apps-script/Code.gs#L1191-L1198)
 
-### M8 · The allowance budget cannot edit a second income source
+### M8 · The allowance budget cannot edit a second income source — Complete
+
+**Status.** `PersonBudgetView` now displays the `Income Sources` card for any non-compact layout (`detailed` or `allowance`) whenever multiple income rows exist. Regression tests verify Morgan’s two-row income display and confirm editing the second income row updates only its own row while leaving Salary unchanged.
 
 Give Morgan two income rows, Salary at $1,100 and Side job at $125, and extend the income sum through both. The tab displays $1,225 and lists both names. Tapping the only income control opens Salary. The separate income list is restricted to the detailed budget, and Quick Levers also targets the first row.
 
@@ -124,7 +140,9 @@ Offer the source list for either income-bearing layout when multiple rows exist.
 
 [Income card](src/views/PersonBudgetView.tsx#L234-L254) · [Source list](src/views/PersonBudgetView.tsx#L698-L721) · [Quick Levers](src/components/sandbox/WhatIfBar.tsx#L61-L65)
 
-### M9 · A one-row insurance section fails in the older template
+### M9 · A one-row insurance section fails in the older template — Complete
+
+**Status.** `detectLinkedTarget_` in `apps-script/Code.gs` now normalizes the expected insurance `SUM` range with `canonicalFormula_`. Regression tests verify both `=SUM(C13:C13)` and `=SUM(C13)` succeed for a one-row insurance section in the named-range template.
 
 In the named-range fixture, put the Insurance header in A12, its only policy in B13/C13 and keep Monthly Expenses in A14. Both `=SUM(C13:C13)` and `=SUM(C13)` in C16 returned `LAYOUT`. Moving the header back to A11 and summing C12:C13 worked with the same policy.
 

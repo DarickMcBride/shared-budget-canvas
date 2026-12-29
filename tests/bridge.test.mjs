@@ -355,6 +355,26 @@ describe('Apps Script bridge against a synthetic workbook', () => {
     const result = book.read();
     expect(result.people[0].incomeItems[0].amount).toBe(3000);
     expect(result.people[1].incomeItems[0].amount).toBe(1000);
+
+    // One-row insurance section (A12 header, B13/C13 single policy, A14 Monthly Expenses)
+    book.detailed.set(11, 1, '');
+    book.detailed.set(12, 1, 'Insurance');
+    book.detailed.set(12, 2, '');
+    book.detailed.set(12, 3, '');
+    book.detailed.set(13, 2, 'Policy');
+    book.detailed.set(13, 3, 240);
+    for (const formula of ['=SUM(C13:C13)', '=SUM(C13)']) {
+      book.detailed.set(16, 3, 240, formula);
+      const singleIns = book.read();
+      expect(singleIns.people[0].insuranceItems).toEqual([
+        { id: 'ins-0-13', row: 13, name: 'Policy', amount: 240, amountReadOnly: false },
+      ]);
+      expect(singleIns.people[0].expenses.find((e) => e.name === 'Total Insurance')).toMatchObject({
+        linked: true,
+        linkedTarget: 'insurance',
+        amount: 240,
+      });
+    }
   });
 
   it('rejects date, time, and percent serial values in currency inputs', () => {
@@ -747,5 +767,150 @@ describe('monthly-first Sheets bridge', () => {
     expect(legacyMonthly.post('batchMutate', batch(noAllowanceDoc, [
       { type: 'updateAllowance', personIndex: 0, amount: 500 },
     ])).error).toBe('INVALID_TARGET');
+  });
+
+  it('keeps the original $20 Phone amount on a Weekly/Monthly round-trip rename', async () => {
+    const { buildSandboxDiff } = await import('../src/engine/sandboxDiff');
+    const {
+      applyExpenseAmountUpdate,
+      createExpenseAmountState,
+      switchExpenseUnitState,
+    } = await import('../src/components/editors/EditBottomSheet');
+    const book = monthlyFixture();
+    const original = book.read();
+    const phone = original.people[0].expenses.find((e) => e.name === 'Phone');
+    let amountState = createExpenseAmountState(String(Number(phone.amount.toFixed(2))), false, true);
+    amountState = switchExpenseUnitState(amountState, true);
+    amountState = switchExpenseUnitState(amountState, false);
+
+    const draft = structuredClone(original);
+    const draftPhone = draft.people[0].expenses.find((e) => e.id === phone.id);
+    draftPhone.name = 'Phone plan';
+    applyExpenseAmountUpdate(draftPhone, amountState, false);
+
+    const diff = buildSandboxDiff(original, draft);
+    expect(diff.ops).toEqual([{ type: 'updateExpense', personIndex: 0, row: 5, name: 'Phone plan' }]);
+    const saved = book.post('batchMutate', batch(original, diff.ops));
+    expect(saved.ok, saved.error).toBe(true);
+    expect(book.detailed.get(5, 1).value).toBe('Phone plan');
+    expect(book.detailed.get(5, 2).value).toBe(20);
+  });
+
+  it('flags frozen formulas in monthly subscriptions for What-If and distinguishes duplicate-named deletions', async () => {
+    const { buildSandboxDiff } = await import('../src/engine/sandboxDiff');
+    const { hasReadOnlyFormulas } = await import('../src/components/sandbox/WhatIfBar');
+    const book = monthlyFixture();
+    book.detailed.set(28, 2, 30, '=I2/100');
+    book.detailed.set(29, 1, 'Streaming');
+    const doc = book.read();
+
+    expect(doc.people[0].monthlySubscriptions[1]).toMatchObject({ name: 'Coffee', amount: 30, amountReadOnly: true });
+    expect(hasReadOnlyFormulas(doc)).toBe(true);
+
+    const delRow27 = structuredClone(doc);
+    delRow27.people[0].monthlySubscriptions = delRow27.people[0].monthlySubscriptions.filter((s) => s.row !== 27);
+    const delRow29 = structuredClone(doc);
+    delRow29.people[0].monthlySubscriptions = delRow29.people[0].monthlySubscriptions.filter((s) => s.row !== 29);
+
+    const diff27 = buildSandboxDiff(doc, delRow27);
+    const diff29 = buildSandboxDiff(doc, delRow29);
+    expect(diff27.summaries[0]).toBe('Alex (Monthly Subscription): Delete "Streaming" ($12.00/mo, Tax, clears date 13th, row 27)');
+    expect(diff29.summaries[0]).toBe('Alex (Monthly Subscription): Delete "Streaming" ($9.99/mo, Savings, row 29)');
+    expect(diff27.summaries[0]).not.toBe(diff29.summaries[0]);
+  });
+
+  it('reads, protects, and clears insurance charge dates only when the Charge Date header is present', () => {
+    // 1. Header present with literal date
+    const book = monthlyFixture();
+    book.detailed.set(23, 4, 'Charge Date');
+    book.detailed.set(24, 4, '15th');
+    const initial = book.read();
+    expect(initial.people[0].insuranceItems[0]).toMatchObject({ name: 'Policy', amount: 240, chargeDate: '15th' });
+
+    const updated = book.post('batchMutate', batch(initial, [
+      { type: 'updateSubItem', personIndex: 0, section: 'insurance', row: 24, amount: 250 },
+    ]));
+    expect(updated.ok, updated.error).toBe(true);
+    expect(book.detailed.get(24, 4).value).toBe('15th');
+
+    const deleted = book.post('batchMutate', batch(updated.data, [
+      { type: 'deleteSubItem', personIndex: 0, section: 'insurance', row: 24 },
+    ]));
+    expect(deleted.ok, deleted.error).toBe(true);
+    expect(book.detailed.get(24, 1).value).toBe('');
+    expect(book.detailed.get(24, 2).value).toBe('');
+    expect(book.detailed.get(24, 4).value).toBe('');
+    expect(deleted.data.people[0].openSlots.insurance).toBe(1);
+
+    const added = book.post('batchMutate', batch(deleted.data, [
+      { type: 'addSubItem', personIndex: 0, section: 'insurance', name: 'New Plan', amount: 210 },
+    ]));
+    expect(added.ok, added.error).toBe(true);
+    expect(added.data.people[0].insuranceItems[0]).toMatchObject({ row: 24, name: 'New Plan', amount: 210 });
+    expect(added.data.people[0].insuranceItems[0].chargeDate).toBeUndefined();
+    expect(book.detailed.get(24, 4).value).toBe('');
+
+    // 2. Header present with formula in D24 -> deletion rejected with PROTECTED_FORMULA
+    book.detailed.set(24, 4, '15th', '="15th"');
+    const withFormulaDate = book.read();
+    expect(withFormulaDate.people[0].insuranceItems[0].chargeDate).toBe('15th');
+    expect(book.post('batchMutate', batch(withFormulaDate, [
+      { type: 'deleteSubItem', personIndex: 0, section: 'insurance', row: 24 },
+    ])).error).toBe('PROTECTED_FORMULA');
+    expect(book.detailed.get(24, 1).value).toBe('New Plan');
+    expect(book.detailed.get(24, 4).formula).toBe('="15th"');
+
+    // 3. Header present with blank A24/B24 and orphan date in D24 -> slot unavailable
+    book.detailed.set(24, 1, '');
+    book.detailed.set(24, 2, '');
+    book.detailed.set(24, 4, '15th');
+    const orphanDate = book.read();
+    expect(orphanDate.people[0].openSlots.insurance).toBe(0);
+    expect(book.post('batchMutate', batch(orphanDate, [
+      { type: 'addSubItem', personIndex: 0, section: 'insurance', name: 'Blocked Plan', amount: 180 },
+    ])).error).toBe('NO_SPACE');
+
+    // 4. Header absent -> unrelated D24 content (literal and formula) is untouched
+    const noHeader = monthlyFixture();
+    noHeader.detailed.set(24, 4, 'Unrelated note', '=1+1');
+    const noHeaderDoc = noHeader.read();
+    expect(noHeaderDoc.people[0].insuranceItems[0].chargeDate).toBeUndefined();
+    const delNoHeader = noHeader.post('batchMutate', batch(noHeaderDoc, [
+      { type: 'deleteSubItem', personIndex: 0, section: 'insurance', row: 24 },
+    ]));
+    expect(delNoHeader.ok, delNoHeader.error).toBe(true);
+    expect(noHeader.detailed.get(24, 4)).toEqual({ value: 'Unrelated note', formula: '=1+1' });
+    expect(delNoHeader.data.people[0].openSlots.insurance).toBe(1);
+    const addNoHeader = noHeader.post('batchMutate', batch(delNoHeader.data, [
+      { type: 'addSubItem', personIndex: 0, section: 'insurance', name: 'Replacement', amount: 190 },
+    ]));
+    expect(addNoHeader.ok, addNoHeader.error).toBe(true);
+    expect(noHeader.detailed.get(24, 4)).toEqual({ value: 'Unrelated note', formula: '=1+1' });
+  });
+
+  it('edits a second income source on the allowance tab without modifying the first', async () => {
+    const { buildSandboxDiff } = await import('../src/engine/sandboxDiff');
+    const book = monthlyFixture();
+    book.allowance.set(3, 6, 'Side job');
+    book.allowance.set(3, 7, 125);
+    book.allowance.set(4, 6, 'Total income');
+    book.allowance.set(4, 7, 1225, '=SUM(G2:G3)');
+    book.allowance.set(6, 7, 0, '=G4-B6');
+
+    const doc = book.read();
+    expect(doc.people[1].incomeItems).toEqual([
+      { id: 'inc-1-2', row: 2, name: 'Salary', amount: 1100, amountReadOnly: false },
+      { id: 'inc-1-3', row: 3, name: 'Side job', amount: 125, amountReadOnly: false },
+    ]);
+
+    const draft = structuredClone(doc);
+    draft.people[1].incomeItems[1].amount = 175;
+    const diff = buildSandboxDiff(doc, draft);
+    expect(diff.ops).toEqual([{ type: 'updateIncome', personIndex: 1, row: 3, amount: 175 }]);
+
+    const saved = book.post('batchMutate', batch(doc, diff.ops));
+    expect(saved.ok, saved.error).toBe(true);
+    expect(book.allowance.get(2, 7).value).toBe(1100);
+    expect(book.allowance.get(3, 7).value).toBe(175);
   });
 });

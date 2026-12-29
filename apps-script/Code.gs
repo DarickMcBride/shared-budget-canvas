@@ -147,7 +147,7 @@ function detectLinkedTarget_(formula, anchors, personIndex, row) {
     return { linked: true, linkedTarget: { B: 'mortgage', C: 'taxes', D: 'utilities' }[match[1].toUpperCase()] };
   }
   if (anchors && row === anchors.insTotalMonthlyRow &&
-      normalized === '=SUM(C' + anchors.insStart + ':C' + anchors.insEnd + ')') {
+      normalized === canonicalFormula_('=SUM(C' + anchors.insStart + ':C' + anchors.insEnd + ')')) {
     return { linked: true, linkedTarget: 'insurance' };
   }
   return { linked: false, linkedTarget: null, amountReadOnly: parseWeeklyFormula_(formula) === null };
@@ -446,7 +446,12 @@ function monthlyAnchors_(sh, index, names) {
     var start = find(1, header, prev + 1) + 1;
     var end = find(1, label, start) - 1;
     require_(end >= start, 'LAYOUT');
-    if (prefix !== 'ins') require_(normStr_(grid[start - 2][3]) === 'charge date', 'LAYOUT');
+    if (prefix === 'ins') {
+      a.insHasChargeDate = normStr_(grid[start - 2][3]) === 'charge date';
+      if (a.insHasChargeDate) require_(!sh.getRange(start - 1, 4).getFormula(), 'LAYOUT');
+    } else {
+      require_(normStr_(grid[start - 2][3]) === 'charge date', 'LAYOUT');
+    }
     if (prefix === 'sub') require_(normStr_(grid[start - 2][2]) === 'account', 'LAYOUT');
     a[prefix + 'Start'] = start;
     a[prefix + 'End'] = end;
@@ -576,6 +581,13 @@ function validateMonthlyFormulas_(ctx, verify, sumRange) {
   });
 }
 
+function subItemCols_(a, section) {
+  if (!a.monthlyFirst) return [2, 3];
+  if (section === 'monthlySubscriptions') return [1, 2, 3, 4];
+  if (section === 'insurance') return a.insHasChargeDate ? [1, 2, 4] : [1, 2];
+  return [1, 2, 4];
+}
+
 function validAccount_(value, monthlyFirst) {
   return value === 'Tax' || value === 'Mortgage' || (monthlyFirst && value === 'Savings');
 }
@@ -630,7 +642,9 @@ function readPerson_(p) {
     function annual(item, row) { if (a.monthlyFirst) date(item, row, 4); }
     person.yearlySubscriptions = items('ys', a.ysStart || a.ysHeader + 1, a.ysEnd, first, annual);
     person.yearlyBills = items('yb', a.ybStart || a.ybHeader + 1, a.ybEnd, first, annual);
-    person.insuranceItems = items('ins', a.insStart, a.insEnd, first);
+    person.insuranceItems = items('ins', a.insStart, a.insEnd, first, function (item, row) {
+      if (a.monthlyFirst && a.insHasChargeDate) date(item, row, 4);
+    });
     if (a.monthlyFirst) {
       person.monthlySubscriptions = items('sub', a.subStart, a.subEnd, 1, function (item, row) {
         item.account = text(row, 3);
@@ -669,10 +683,10 @@ function readPerson_(p) {
     person.openSlots = { expenses: count(a.mStart, a.mEnd, detailed ? [1,2,3,5,6] : compact ? [1,2] : [1,2,3]) };
     if (!compact) person.openSlots.categories = count(a.catStart, a.catEnd, [1]);
     if (detailed) {
-      person.openSlots.insurance = count(a.insStart, a.insEnd, [1,2]);
-      person.openSlots.monthlySubscriptions = count(a.subStart, a.transferEnd, [1,2,3,4]);
-      person.openSlots.yearlySubscriptions = count(a.ysStart, a.ysEnd, [1,2,4]);
-      person.openSlots.yearlyBills = count(a.ybStart, a.ybEnd, [1,2,4]);
+      person.openSlots.insurance = count(a.insStart, a.insEnd, subItemCols_(a, 'insurance'));
+      person.openSlots.monthlySubscriptions = count(a.subStart, a.transferEnd, subItemCols_(a, 'monthlySubscriptions'));
+      person.openSlots.yearlySubscriptions = count(a.ysStart, a.ysEnd, subItemCols_(a, 'yearlySubscriptions'));
+      person.openSlots.yearlyBills = count(a.ybStart, a.ybEnd, subItemCols_(a, 'yearlyBills'));
     }
   }
   return person;
@@ -1222,7 +1236,7 @@ function planMutations_(book, ops) {
       var range = ranges[op.section];
       nameCol = a.monthlyFirst ? 1 : 2;
       amountCol = nameCol + 1;
-      cols = !a.monthlyFirst ? [2, 3] : subscription ? [1, 2, 3, 4] : op.section === 'insurance' ? [1, 2] : [1, 2, 4];
+      cols = subItemCols_(a, op.section);
       row = target(sh, range[0], range[1], cols, isAdd, op.row);
       if (op.type === 'deleteSubItem') {
         require_(readSlot_(sh, row, cols).every(function (c) { return !c.formula; }), 'PROTECTED_FORMULA');

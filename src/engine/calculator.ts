@@ -352,21 +352,21 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
   const transfers: NetTransfer[] = [];
   if (net21 !== 0) {
     transfers.push(
-      netP2ToP1 > 0
+      net21 > 0
         ? { fromIndex: 1, fromName: p1.name, toIndex: 0, toName: p0.name, amount: net21 / 100 }
         : { fromIndex: 0, fromName: p0.name, toIndex: 1, toName: p1.name, amount: -net21 / 100 }
     );
   }
   if (net23 !== 0) {
     transfers.push(
-      netP2ToP3 > 0
+      net23 > 0
         ? { fromIndex: 1, fromName: p1.name, toIndex: 2, toName: p2.name, amount: net23 / 100 }
         : { fromIndex: 2, fromName: p2.name, toIndex: 1, toName: p1.name, amount: -net23 / 100 }
     );
   }
   if (net31 !== 0) {
     transfers.push(
-      netP3ToP1 > 0
+      net31 > 0
         ? { fromIndex: 2, fromName: p2.name, toIndex: 0, toName: p0.name, amount: net31 / 100 }
         : { fromIndex: 0, fromName: p0.name, toIndex: 2, toName: p2.name, amount: -net31 / 100 }
     );
@@ -452,9 +452,9 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
       netP2ToP3,
       netP3ToP1,
       positions: [
-        { personIndex: 0, name: p0.name, netPosition: monthlyFirst ? raw21 + raw31 : p1Position / 100 },
-        { personIndex: 1, name: p1.name, netPosition: monthlyFirst ? -raw21 - raw23 : p2Position / 100 },
-        { personIndex: 2, name: p2.name, netPosition: monthlyFirst ? raw23 - raw31 : p3Position / 100 },
+        { personIndex: 0, name: p0.name, netPosition: (p1Position || 0) / 100 },
+        { personIndex: 1, name: p1.name, netPosition: (p2Position || 0) / 100 },
+        { personIndex: 2, name: p2.name, netPosition: (p3Position || 0) / 100 },
       ],
       totalNetCheck,
       transfers,

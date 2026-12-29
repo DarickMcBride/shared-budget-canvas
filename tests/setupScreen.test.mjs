@@ -9,10 +9,12 @@ vi.mock('../src/store/budgetStore', async () => {
 });
 
 import { readSavedBridgeUrl, writeSavedBridgeUrl } from '../src/store/budgetStore';
-import { SetupScreen } from '../src/components/auth/SetupScreen';
+import { validDeviceKey } from '../src/api/sheetsClient';
+import { createInitialSetupState, SetupScreen, setupFormReducer } from '../src/components/auth/SetupScreen';
 
 const SYNTHETIC_URL = 'https://script.google.com/macros/s/synthetic-deployment/exec';
 const OTHER_URL = 'https://script.google.com/macros/s/other-synthetic-deployment/exec';
+const SYNTHETIC_KEY = 'k'.repeat(32);
 
 function createMemoryStorage() {
   const map = new Map();
@@ -97,5 +99,51 @@ describe('SetupScreen', () => {
     expect(html).toContain('Saved on this device');
     expect(html).not.toContain('Deployment ID from your workbook owner');
     expect(html).not.toMatch(/id="device-key"[^>]*disabled=""/);
+  });
+
+  it('clears the device key and visibility when forgetting or changing deployments', () => {
+    // 1. Returning visit -> fill synthetic key + show -> Change -> Forget -> enter new URL -> trust
+    let form = createInitialSetupState(SYNTHETIC_URL, '');
+    form = setupFormReducer(form, { type: 'setKey', key: SYNTHETIC_KEY });
+    form = setupFormReducer(form, { type: 'toggleShowKey' });
+    expect(form.key).toBe(SYNTHETIC_KEY);
+    expect(form.showKey).toBe(true);
+
+    form = setupFormReducer(form, { type: 'startEditingUrl' });
+    form = setupFormReducer(form, { type: 'forgetUrl' });
+    expect(form.url).toBe('');
+    expect(form.key).toBe('');
+    expect(form.showKey).toBe(false);
+
+    form = setupFormReducer(form, { type: 'setUrl', url: OTHER_URL });
+    form = setupFormReducer(form, { type: 'setTrusted', trusted: true });
+    expect(form.url).toBe(OTHER_URL);
+    expect(form.trusted).toBe(true);
+    expect(form.key).toBe('');
+    expect(form.showKey).toBe(false);
+    expect(validDeviceKey(form.key.trim())).toBe(false);
+
+    // 2. Direct URL change without Forget clears key, visibility, and verification state
+    form = setupFormReducer(form, { type: 'setKey', key: SYNTHETIC_KEY });
+    form = setupFormReducer(form, { type: 'toggleShowKey' });
+    form = setupFormReducer(form, { type: 'setOwnerDeployment', ownerDeployment: 'other-synthetic-deployment' });
+    form = setupFormReducer(form, { type: 'setUrl', url: SYNTHETIC_URL });
+    expect(form.key).toBe('');
+    expect(form.showKey).toBe(false);
+    expect(form.trusted).toBe(false);
+    expect(form.ownerDeployment).toBe('');
+
+    // 3. Cancel after editing to another deployment clears the temporary key and visibility
+    form = createInitialSetupState(SYNTHETIC_URL, '');
+    form = setupFormReducer(form, { type: 'startEditingUrl' });
+    form = setupFormReducer(form, { type: 'setUrl', url: OTHER_URL });
+    form = setupFormReducer(form, { type: 'setTrusted', trusted: true });
+    form = setupFormReducer(form, { type: 'setKey', key: SYNTHETIC_KEY });
+    form = setupFormReducer(form, { type: 'toggleShowKey' });
+    form = setupFormReducer(form, { type: 'cancelEditingUrl', savedBridgeUrl: SYNTHETIC_URL });
+    expect(form.url).toBe(SYNTHETIC_URL);
+    expect(form.editingUrl).toBe(false);
+    expect(form.key).toBe('');
+    expect(form.showKey).toBe(false);
   });
 });

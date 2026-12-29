@@ -1,7 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FlaskConical, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import type { BudgetDocument } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
 import { fmtCurrency, fmtSignedCurrency } from '../../utils/format';
+
+export function hasReadOnlyFormulas(doc: BudgetDocument): boolean {
+  return doc.people.some((person) =>
+    [
+      person.incomeItems,
+      person.expenses,
+      person.insuranceItems,
+      person.monthlySubscriptions,
+      person.yearlySubscriptions,
+      person.yearlyBills,
+    ].some((items) => items.some((item) => item.amountReadOnly))
+  );
+}
 
 export const WhatIfBar: React.FC = () => {
   const {
@@ -269,7 +283,7 @@ export const WhatIfBar: React.FC = () => {
                 Temporary scenario · changes won&apos;t be saved
               </span>
               {sandboxConflict && <span className="block">Sheet updated. Reset to use the latest budget.</span>}
-              {activeDoc.people.some((person) => person.expenses.some((expense) => expense.amountReadOnly)) && (
+              {hasReadOnlyFormulas(activeDoc) && (
                 <span className="block">Custom formulas use their last confirmed amounts.</span>
               )}
             </div>

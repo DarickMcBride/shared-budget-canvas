@@ -121,6 +121,21 @@ describe('buildSandboxDiff', () => {
     expect(diff.ops).toEqual([{ type: 'updateAllowance', personIndex: 0, amount: 850 }]);
     expect(diff.summaries).toEqual(['Alex: Spending Allowance $1,000.00 → $850.00']);
   });
+
+  it('includes amount, unit, account, cleared charge date, and row in deletion summaries', () => {
+    const live = createDemoBudget();
+    live.people[0].expenses.find((e) => e.name === 'Phone')!.chargeDate = '3rd';
+    live.people[0].yearlySubscriptions[0].chargeDate = 'May 3';
+    const draft = structuredClone(live);
+    draft.people[0].expenses = draft.people[0].expenses.filter((e) => e.name !== 'Phone');
+    draft.people[1].expenses = draft.people[1].expenses.filter((e) => e.name !== 'Groceries');
+    draft.people[0].yearlySubscriptions = draft.people[0].yearlySubscriptions.filter((s) => s.row !== 3);
+
+    const diff = buildSandboxDiff(live, draft);
+    expect(diff.summaries).toContain('Alex: Delete "Phone" ($45.00/mo, Mortgage, clears date 3rd, row 29)');
+    expect(diff.summaries).toContain('Morgan: Delete "Groceries" ($300.00/wk, row 6)');
+    expect(diff.summaries).toContain('Alex (Yearly Sub): Delete "Warehouse Club" ($65.00/yr, clears date May 3, row 3)');
+  });
 });
 
 describe('household finance regressions', () => {
@@ -232,6 +247,65 @@ describe('monthly-first workbook calculations', () => {
     expect(next.settlements.netP3ToP1 - base.settlements.netP3ToP1).toBeCloseTo(10);
     expect(next.shared.shares[2].total - base.shared.shares[2].total).toBe(10);
     expect(next.people[0].totalExpenses).toBe(base.people[0].totalExpenses);
+  });
+
+  it('derives monthly-first net positions from payable transfers while keeping unrounded share formulas', () => {
+    const doc = createDemoBudget();
+    doc.people[0].expenses.push(
+      {
+        id: 'exp-wk-morgan', row: 90, name: 'Coffee (Pay Morgan)', amount: (10 * 52) / 12,
+        formula: '=10*52/12', weeklyAmount: 10, category: 'Food', account: 'Mortgage', linked: false, linkedTarget: null,
+      },
+      {
+        id: 'exp-wk-taylor', row: 91, name: 'Snacks (Pay Taylor)', amount: (10 * 52) / 12,
+        formula: '=10*52/12', weeklyAmount: 10, category: 'Food', account: 'Mortgage', linked: false, linkedTarget: null,
+      }
+    );
+    const { settlements } = computeBudget(doc);
+    expect(settlements.transfers).toEqual([
+      { fromIndex: 0, fromName: 'Alex', toIndex: 1, toName: 'Morgan', amount: 9.34 },
+      { fromIndex: 1, fromName: 'Morgan', toIndex: 2, toName: 'Taylor', amount: 215 },
+      { fromIndex: 0, fromName: 'Alex', toIndex: 2, toName: 'Taylor', amount: 130.33 },
+    ]);
+    expect(settlements.positions.map(({ netPosition }) => netPosition)).toEqual([-139.67, -205.66, 345.33]);
+    expect(settlements.positions.reduce((sum, p) => sum + Math.round(p.netPosition * 100), 0)).toBe(0);
+    for (const pos of settlements.positions) {
+      const incoming = settlements.transfers
+        .filter((t) => t.toIndex === pos.personIndex)
+        .reduce((s, t) => s + Math.round(t.amount * 100), 0);
+      const outgoing = settlements.transfers
+        .filter((t) => t.fromIndex === pos.personIndex)
+        .reduce((s, t) => s + Math.round(t.amount * 100), 0);
+      expect(Math.round(pos.netPosition * 100)).toBe(incoming - outgoing);
+    }
+
+    // Preserve unrounded pairwise differences for monthly-first CEILING share formulas.
+    const fractional = createDemoBudget();
+    Object.assign(fractional.sharedBills, {
+      firstLoan: 2150, secondLoan: 520, extraMortgage: 240, propertyTaxesMonthly: 1200,
+    });
+    fractional.people.forEach((p) => {
+      p.expenses = p.expenses.filter((e) => e.linked && e.linkedTarget !== 'homeInsuranceHalf');
+      p.insuranceItems = [];
+    });
+    // Base share for Morgan: mortgage 665.5 + taxes 400 + utilities 91 = 1156.50.
+    // Weekly $0.116 -> let's use exact weekly $0.12 -> 0.52 (exact); use $1.50/wk = 6.50; use $0.10/wk = 0.4333...
+    // Add $0.35/wk (= 1.51666...) owed to Alex: 1156.50 + 1.51666... = 1158.01666...;
+    // Better: base share integer: set firstLoan=2150, secondLoan=520, extraMortgage=240 -> totalMortgage=2910, p3=1580, p1=p2=665!
+    // Base share for Morgan = 665 + 400 + 91 = 1156.00 (exact integer).
+    // Add $0.004-like unrounded difference: $1/wk = 4.3333... minus $4.33 = +0.00333... -> rounded net21 is 0, raw21 is +0.00333... -> Math.ceil(1156.00333...) = 1157!
+    fractional.people[1].expenses.push({
+      id: 'exp-frac-1', row: 50, name: 'Split (Pay Alex)', amount: 52 / 12,
+      formula: '=1*52/12', weeklyAmount: 1, category: 'Bills & Services', account: null, linked: false, linkedTarget: null,
+    });
+    fractional.people[0].expenses.push({
+      id: 'exp-frac-2', row: 51, name: 'Offset (Pay Morgan)', amount: 4.33,
+      formula: null, weeklyAmount: null, category: 'Bills & Services', account: 'Mortgage', linked: false, linkedTarget: null,
+    });
+    const fracResult = computeBudget(fractional);
+    expect(fracResult.settlements.transfers).toEqual([]);
+    expect(fracResult.settlements.positions.map((p) => p.netPosition)).toEqual([0, 0, 0]);
+    expect(fracResult.shared.shares[1].total).toBe(1157);
   });
 });
 

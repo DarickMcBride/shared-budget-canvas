@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { EXPENSE_SOURCE_META, EXPENSE_SOURCE_ORDER } from '../../engine/categorizer';
-import type { AccountType, ExpenseSource, MonthlyExpenseEntry } from '../../engine/types';
+import type { AccountType, ComputedBudget, ExpenseSource, MonthlyExpenseEntry } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
 import { ModalSheet } from '../layout/ModalSheet';
 import { fmtCurrency, fmtWholeOrCents, getCategoryStyle, PERSON_ACCENTS } from '../../utils/format';
@@ -13,10 +13,57 @@ interface SearchFilterModalProps {
   onSelectEdit: (target: EditorTarget) => void;
 }
 
-interface SearchRow {
+export interface SearchRow {
   personIndex: number;
   personName: string;
   expense: MonthlyExpenseEntry;
+}
+
+export interface SearchFilters {
+  query: string;
+  personFilter: number | null;
+  categoryFilter: string | null;
+  accountFilter: AccountType | null;
+  payeeFilter: string | null;
+  sourceFilter: ExpenseSource | null;
+}
+
+export function buildSearchRows(computed: ComputedBudget | null): SearchRow[] {
+  if (!computed) return [];
+  const rows: SearchRow[] = [];
+  computed.people.forEach((p) => {
+    p.monthlyExpenses.forEach((exp) => {
+      rows.push({ personIndex: p.index, personName: p.name, expense: exp });
+    });
+  });
+  return rows;
+}
+
+export function filterSearchRows(rows: SearchRow[], filters: SearchFilters): SearchRow[] {
+  const q = filters.query.trim().toLowerCase();
+  return rows.filter((r) => {
+    if (filters.personFilter !== null && r.personIndex !== filters.personFilter) return false;
+    if (filters.categoryFilter && r.expense.category !== filters.categoryFilter) return false;
+    if (filters.accountFilter && r.expense.account !== filters.accountFilter) return false;
+    if (filters.payeeFilter && r.expense.payeeName !== filters.payeeFilter) return false;
+    if (filters.sourceFilter && r.expense.source !== filters.sourceFilter) return false;
+    if (q) {
+      const sourceMeta = EXPENSE_SOURCE_META[r.expense.source];
+      const matchesSource =
+        sourceMeta.label.toLowerCase().includes(q) ||
+        (sourceMeta.badge || '').toLowerCase().includes(q);
+      if (
+        !r.expense.name.toLowerCase().includes(q) &&
+        !(r.expense.category || '').toLowerCase().includes(q) &&
+        !(r.expense.payeeName || '').toLowerCase().includes(q) &&
+        !r.personName.toLowerCase().includes(q) &&
+        !matchesSource
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
 }
 
 export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
@@ -32,16 +79,7 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
   const [payeeFilter, setPayeeFilter] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<ExpenseSource | null>(null);
 
-  const allRows = useMemo<SearchRow[]>(() => {
-    if (!activeComputed) return [];
-    const rows: SearchRow[] = [];
-    activeComputed.people.forEach((p) => {
-      p.monthlyExpenses.forEach((exp) => {
-        rows.push({ personIndex: p.index, personName: p.name, expense: exp });
-      });
-    });
-    return rows;
-  }, [activeComputed]);
+  const allRows = useMemo<SearchRow[]>(() => buildSearchRows(activeComputed), [activeComputed]);
 
   const availableSources = useMemo(
     () => EXPENSE_SOURCE_ORDER.filter((src) => allRows.some((r) => r.expense.source === src)),
@@ -57,31 +95,18 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
     return Array.from(s).sort();
   }, [allRows]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return allRows.filter((r) => {
-      if (personFilter !== null && r.personIndex !== personFilter) return false;
-      if (categoryFilter && r.expense.category !== categoryFilter) return false;
-      if (accountFilter && r.expense.account !== accountFilter) return false;
-      if (payeeFilter && r.expense.payeeName !== payeeFilter) return false;
-      if (sourceFilter && r.expense.source !== sourceFilter) return false;
-      if (q) {
-        const sourceMeta = EXPENSE_SOURCE_META[r.expense.source];
-        const matchesSource =
-          sourceMeta.label.toLowerCase().includes(q) ||
-          (sourceMeta.badge || '').toLowerCase().includes(q);
-        if (
-          !r.expense.name.toLowerCase().includes(q) &&
-          !(r.expense.category || '').toLowerCase().includes(q) &&
-          !r.personName.toLowerCase().includes(q) &&
-          !matchesSource
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [allRows, query, personFilter, categoryFilter, accountFilter, payeeFilter, sourceFilter]);
+  const filtered = useMemo(
+    () =>
+      filterSearchRows(allRows, {
+        query,
+        personFilter,
+        categoryFilter,
+        accountFilter,
+        payeeFilter,
+        sourceFilter,
+      }),
+    [allRows, query, personFilter, categoryFilter, accountFilter, payeeFilter, sourceFilter]
+  );
 
   const filteredTotal = useMemo(
     () => filtered.reduce((acc, r) => acc + r.expense.computedAmount, 0),

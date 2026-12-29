@@ -1,6 +1,6 @@
 export type PersonLayout = 'detailed' | 'allowance' | 'compact';
-export type AccountType = 'Mortgage' | 'Tax';
-export type LinkedTarget = 'mortgage' | 'taxes' | 'utilities' | 'insurance' | 'shared' | null;
+export type AccountType = 'Mortgage' | 'Tax' | 'Savings';
+export type LinkedTarget = 'mortgage' | 'taxes' | 'utilities' | 'insurance' | 'monthlySubscriptions' | 'yearlySubscriptions' | 'yearlyBills' | 'homeInsuranceHalf' | 'shared' | null;
 
 export interface SharedBills {
   firstLoan: number;
@@ -25,6 +25,9 @@ export interface IncomeItem {
 }
 
 export interface SubItem {
+  account?: AccountType;
+  chargeDate?: string;
+  excludedFromTransfers?: boolean;
   id: string;
   row: number;
   name: string;
@@ -33,6 +36,7 @@ export interface SubItem {
 }
 
 export interface ExpenseItem {
+  chargeDate?: string;
   id: string;
   row: number;
   name: string;
@@ -52,6 +56,8 @@ export interface PersonBudget {
   layout: PersonLayout;
   incomeItems: IncomeItem[];
   monthlySpendingAllowance: number | null;
+  monthlySubscriptions: SubItem[];
+  openSlots?: Partial<Record<SubSectionType | 'expenses' | 'categories', number>>;
   yearlySubscriptions: SubItem[];
   yearlyBills: SubItem[];
   insuranceItems: SubItem[];
@@ -60,6 +66,7 @@ export interface PersonBudget {
 }
 
 export interface BudgetDocument {
+  monthlyFirst: boolean;
   title: string;
   updatedAt: string;
   revision?: string;
@@ -95,6 +102,9 @@ export interface ComputedPersonBudget {
   biweeklyAfterAllowance: number | null;
   addToMortgageAccount: number | null;
   addToTaxAccount: number | null;
+  addToSavingsAccount: number | null;
+  totalTransfers: number | null;
+  monthlySubsTotal: number;
   totalInsurance: number;
   yearlySubsTotal: number;
   yearlySubsMonthly: number;
@@ -154,6 +164,7 @@ export interface ComputedBudget {
     transfers: NetTransfer[];
   };
   combined: {
+    beforeAllowance: number;
     leftOver: number;
     weekly: number;
     biweekly: number;
@@ -175,7 +186,7 @@ export type SharedBillField =
   | 'p3Smud'
   | 'p3Pge';
 
-export type SubSectionType = 'yearlySubscriptions' | 'yearlyBills' | 'insurance';
+export type SubSectionType = 'monthlySubscriptions' | 'yearlySubscriptions' | 'yearlyBills' | 'insurance';
 
 export type MutationOp =
   | { type: 'updateSharedBill'; field: SharedBillField; value: number }
@@ -201,8 +212,8 @@ export type MutationOp =
       account: AccountType | null;
     }
   | { type: 'deleteExpense'; personIndex: number; row: number }
-  | { type: 'updateSubItem'; personIndex: number; section: SubSectionType; row: number; name?: string; amount?: number }
-  | { type: 'addSubItem'; personIndex: number; section: SubSectionType; name: string; amount: number }
+  | { type: 'updateSubItem'; personIndex: number; section: SubSectionType; row: number; account?: AccountType; name?: string; amount?: number }
+  | { type: 'addSubItem'; personIndex: number; section: SubSectionType; account?: AccountType; name: string; amount: number }
   | { type: 'deleteSubItem'; personIndex: number; section: SubSectionType; row: number };
 
 export type ThemeMode = 'dark' | 'light' | 'system';

@@ -1,6 +1,6 @@
 import type { BudgetDocument, MutationOp } from '../engine/types';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 const messages: Record<string, string> = {
   CONFIGURATION: 'The bridge needs a workbook ID, the Sheets service, and device keys.',
@@ -41,10 +41,13 @@ type RecordValue = Record<string, unknown>;
 const object = (value: unknown): value is RecordValue => !!value && typeof value === 'object' && !Array.isArray(value);
 const number = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const moneyItem = (value: unknown): value is RecordValue => object(value) && typeof value.id === 'string' &&
-  Number.isSafeInteger(value.row) && Number(value.row) > 0 && typeof value.name === 'string' && number(value.amount);
+  Number.isSafeInteger(value.row) && Number(value.row) > 0 && typeof value.name === 'string' && number(value.amount) &&
+  (value.chargeDate === undefined || typeof value.chargeDate === 'string');
+
+const validAccount = (value: unknown) => value === 'Tax' || value === 'Mortgage' || value === 'Savings';
 
 function isBudget(value: unknown): value is BudgetDocument {
-  if (!object(value) || typeof value.title !== 'string' || typeof value.updatedAt !== 'string' ||
+  if (!object(value) || typeof value.monthlyFirst !== 'boolean' || typeof value.title !== 'string' || typeof value.updatedAt !== 'string' ||
     typeof value.revision !== 'string' || !/^[a-f0-9]{64}$/.test(value.revision) ||
     !Array.isArray(value.people) || value.people.length !== 3 || !object(value.sharedBills)) return false;
   const shared = value.sharedBills;
@@ -56,14 +59,17 @@ function isBudget(value: unknown): value is BudgetDocument {
     (index === 1 ? number(person.monthlySpendingAllowance) : person.monthlySpendingAllowance === null) &&
     ['incomeItems', 'yearlySubscriptions', 'yearlyBills', 'insuranceItems'].every((key) =>
       Array.isArray(person[key]) && person[key].every(moneyItem)) &&
+    Array.isArray(person.monthlySubscriptions) && person.monthlySubscriptions.every((item) =>
+      moneyItem(item) && validAccount(item.account) && typeof item.excludedFromTransfers === 'boolean') &&
     Array.isArray(person.categories) && person.categories.every((category) => typeof category === 'string') &&
     Array.isArray(person.expenses) && person.expenses.every((expense) =>
       moneyItem(expense) && (expense.weeklyAmount === null || number(expense.weeklyAmount)) &&
       (expense.formula === null || typeof expense.formula === 'string') &&
       (expense.category === null || typeof expense.category === 'string') &&
-      (expense.account === null || expense.account === 'Tax' || expense.account === 'Mortgage') &&
+      (expense.account === null || validAccount(expense.account)) &&
       typeof expense.linked === 'boolean' &&
-      (expense.linkedTarget === null || ['mortgage', 'taxes', 'utilities', 'insurance', 'shared'].includes(String(expense.linkedTarget)))
+      (expense.linkedTarget === null || ['mortgage', 'taxes', 'utilities', 'insurance', 'shared',
+        'monthlySubscriptions', 'yearlySubscriptions', 'yearlyBills', 'homeInsuranceHalf'].includes(String(expense.linkedTarget)))
     )
   );
 }

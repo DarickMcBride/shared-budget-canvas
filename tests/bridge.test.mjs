@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { readAllBudget, commitMutations } from '../src/api/sheetsClient';
 
 const script = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
 const deviceKey = 'a'.repeat(32); // Synthetic fixture only.
@@ -61,7 +62,7 @@ function owed(names, amounts, label, suffix = '') {
     ',"~","~~"),"*","~*"),"?","~?")&")",' + amounts + ')' + suffix;
 }
 
-function fixture() {
+function fixture(useNamedRanges = true) {
   const shared = sheet(1, 'Shared Expenses', {
     A3: 'Alex', A4: 'Morgan', A5: 'Taylor', I3: 1200, I4: 500, I5: 150, I6: 750, J11: 300,
     I12: 1200, I17: 120, I18: 90, I19: 30, J18: 20, J19: 10,
@@ -155,7 +156,7 @@ function fixture() {
         if (id !== 'synthetic-workbook' || ranges.length !== 4) throw Error('Wrong workbook');
         return {
           properties: { title: 'Fixture' },
-          namedRanges: Object.entries(named).map(([name, address]) => {
+          namedRanges: Object.entries(useNamedRanges ? named : {}).map(([name, address]) => {
             const [row, col] = coordinates(address);
             return { name: 'SBC_' + name, range: { sheetId: 1, startRowIndex: row - 1, startColumnIndex: col - 1,
               endRowIndex: row, endColumnIndex: col } };
@@ -206,7 +207,7 @@ function fixture() {
   };
   runInNewContext(script, context);
   const post = (action, fields = {}) => context.doPost({ postData: { contents: JSON.stringify({
-    key: deviceKey, version: '2.0.0', action, ...fields,
+    key: deviceKey, version: '2.1.0', action, ...fields,
   }) } });
   const read = () => {
     const result = post('readAll');
@@ -364,6 +365,186 @@ describe('Apps Script bridge against a synthetic workbook', () => {
   it('returns stable codes without private exception details', () => {
     const book = fixture();
     book.properties.delete('SPREADSHEET_ID');
-    expect(book.post('readAll')).toEqual({ ok: false, version: '2.0.0', error: 'CONFIGURATION' });
+    expect(book.post('readAll')).toEqual({ ok: false, version: '2.1.0', error: 'CONFIGURATION' });
+  });
+});
+
+// Synthetic monthly-first template. The last subscription is only in the expense
+// total, as can happen when a row is added below the transfer SUMIF ranges.
+function monthlyFixture() {
+  const book = fixture(false);
+  const { shared, detailed, allowance, compact } = book;
+  for (const sh of [shared, detailed, allowance, compact]) sh.grid.clear();
+  function fill(sh, cells) {
+    for (const [address, value] of Object.entries(cells)) {
+      if (typeof value === 'string' && value.startsWith('=')) sh.set(...coordinates(address), 0, value);
+      else sh.set(...coordinates(address), value);
+    }
+  }
+  fill(shared, {
+    A3: 'Alex', A4: 'Morgan', A5: 'Taylor', B3: '=(I$7-B5)/2', B4: '=(I$7-B5)/2', B5: '=750+(I5/3)',
+    C3: '=$J$11/3', C4: '=$J$11/3', C5: '=$J$11/3', D3: '=ROUND(I$21/3, 0)', D4: '=ROUND(I$21/3, 0)',
+    D5: '=J21', E4: '=E10', E5: '=E12', F3: '=B3+C3+D3', F4: '=CEILING(SUM(B4,C4,D4,E4),1)',
+    F5: '=CEILING(SUM(B5:E5),1)', H3: 'First Loan', I3: 1200, H4: 'Second Loan', I4: 500,
+    H5: 'Extra Mortgage', I5: 150, I7: '=CEILING(SUM(I3:I6),1)', H11: 'Property taxes', J11: 300,
+    H12: 'Home insurance', I12: 1200, J12: '=I12/12', H17: 'Trash, Water, Sewer', I17: 120,
+    J17: '=ROUND(I17/3,0)', H18: 'SMUD', I18: 90, J18: 20, H19: 'PGE', I19: 30, J19: 10,
+    I21: '=SUM(I17:I20)', J21: '=SUM(J17:J20)',
+    B10: "='Morgan’s Budget'!G13", B11: "='Morgan’s Budget'!G14",
+    B12: "='Alex’s Budget'!I15", B13: "='Alex’s Budget'!I16",
+    B14: "='Taylor’s Budget'!E2", B15: "='Taylor’s Budget'!E3",
+    E10: '=B10-B12', E11: '=B11-B14', E12: '=B15-B13', E15: '=E10+E12', E16: '=-E10-E11',
+    E17: '=E11-E12', E18: '=SUM(E15:E17)',
+  });
+  [detailed, allowance, compact].forEach((sh, i) => {
+    const name = shared.get(i + 3, 1).value;
+    sh.getName = () => name + '’s Budget';
+    fill(sh, {
+      A1: i ? 'Money Out' : 'Monthly Expenses',
+      A2: 'Mortgage ', B2: "='Shared Expenses'!B" + (3 + i),
+      A3: 'Taxes', B3: "='Shared Expenses'!C" + (3 + i),
+      A4: 'Utilities', B4: "='Shared Expenses'!D" + (3 + i),
+    });
+    if (i < 2) fill(sh, { C2: 'Housing', C3: 'Housing', C4: 'Housing' });
+  });
+  fill(detailed, {
+    E1: 'Account', F1: 'Charge Date', C26: 'Account', D26: 'Charge Date', D31: 'Charge Date', D34: 'Charge Date',
+    E2: 'Mortgage', E3: 'Mortgage', E4: 'Mortgage',
+    A5: 'Phone', B5: 20, C5: 'Housing', D5: '=IFERROR(B5/$I$4,0)', E5: 'Tax', F5: '3rd',
+    A6: 'Total Insurance', B6: '=B25', C6: 'Housing', E6: 'Mortgage',
+    A7: 'Total Monthly Subscriptions', B7: '=B30', C7: 'Housing', E7: 'Split (See Below)',
+    A8: 'Yearly Subscriptions (Monthly Eq.)', B8: '=C33', C8: 'Housing', E8: 'Savings',
+    A9: 'Yearly Bills (Monthly Eq.)', B9: '=C36', C9: 'Housing', E9: 'Savings',
+    A10: 'Total Monthly Expenses', B10: '=SUM(B2:B9)',
+    A12: 'Spending by Category', A13: 'Housing', B13: '=SUMIF($C$2:$C$9,A13,$B$2:$B$9)',
+    A14: 'Total', B14: '=SUM(B13:B13)',
+    A23: 'Insurance Breakdown (Monthly)', A24: 'Policy', B24: 240, A25: 'Total Insurance', B25: '=SUM(B24:B24)',
+    A26: 'Monthly Subscriptions Breakdown', A27: 'Streaming', B27: 12, C27: 'Tax', D27: '13th',
+    A28: 'Coffee', B28: '=12*13/12', C28: 'Savings', D28: 'Every 4 weeks',
+    A29: 'Audio', B29: 9.99, C29: 'Savings', A30: 'Total Monthly Subscriptions', B30: '=SUM(B27:B29)',
+    A31: 'Yearly Subscriptions', A32: 'Membership', B32: 120, C32: '=B32/12', D32: 'May 3',
+    A33: 'Total Yearly Subscriptions', B33: '=SUM(B32:B32)', C33: '=B33/12',
+    A34: 'Yearly Bills', A35: 'Registration ', B35: 60, C35: '=B35/12',
+    A36: 'Total Yearly Bills', B36: '=SUM(B35:B35)', C36: '=B36/12',
+    H1: 'Money In', H2: 'Salary', I2: 3000, H4: 'Total Income', I4: '=SUM(I2:I3)',
+    H7: 'Left Over', I7: '=I4-B10', H10: 'Combined Left Over', I10: "=I7+'Morgan’s Budget'!G10",
+    H15: 'Alex owed to Morgan', I15: '=SUMIF(A2:A9,"*Morgan*",B2:B9)',
+    H16: 'Alex owed to Taylor', I16: '=SUMIF(A2:A9,"*Taylor*",B2:B9)+B6',
+    H22: 'Total Transfers', I22: '=SUM(I19:I21)',
+  });
+  detailed.set(28, 2, 13, '=12*13/12');
+  ['Mortgage', 'Tax', 'Savings'].forEach((account, i) => {
+    const offset = ["-'Shared Expenses'!I19", "+'Shared Expenses'!I19", ''][i];
+    detailed.set(19 + i, 8, 'Add to ' + account + ' Account');
+    detailed.set(19 + i, 9, 0, `=ROUNDUP(ROUND(SUMIF($C$27:$C$28,"${account}",$B$27:$B$28)+SUMIF(E2:E9,"${account}",B2:B9)${offset},2),0)`);
+  });
+  fill(allowance, {
+    A5: 'Food', B5: 20.5, C5: 'Housing', A6: 'Total Expenses', B6: '=SUM(B2:B5)',
+    A7: 'Spending by Category', A8: 'Housing', B8: '=SUMIF(C2:C5,A8,B2:B5)', A9: 'Total', B9: '=SUM(B8:B8)',
+    F1: 'Money In', F2: 'Salary', G2: 1100, F3: 'Total income', G3: '=SUM(G2)',
+    F6: 'Income minus expenses', G6: '=G3-B6', F9: 'Monthly Spending Allowance', G9: 100,
+    F10: 'Left over (Send to Alex)', G10: '=Roundup(G6-G9)',
+    F13: 'Morgan owed to Alex', G13: '=SUMIF(A2:A5,"*Alex*",B2:B5)',
+    F14: 'Morgan owed to Taylor', G14: '=SUMIF(A2:A5,"*Taylor*",B2:B5)',
+  });
+  fill(compact, {
+    A5: 'Home Insurance (pay Alex)', B5: "='Shared Expenses'!J12/2", A6: 'Total Expenses', B6: '=SUM(B2:B5)',
+    E2: '=SUMIF(A2:A5,"*Morgan*",B2:B5)', E3: '=SUMIF(A2:A5,"*Alex*",B2:B5)',
+  });
+  return book;
+}
+
+describe('monthly-first Sheets bridge', () => {
+  it('round-trips the monthly layout through the client and reuses cleared input slots', async () => {
+    const book = monthlyFixture();
+    const url = 'https://script.google.com/macros/s/synthetic-deployment/exec';
+    vi.stubGlobal('fetch', async (_, init) => {
+      const request = JSON.parse(init.body);
+      return { ok: true, json: () => book.post(request.action, request) };
+    });
+    try {
+      const { data } = await readAllBudget(url, deviceKey);
+      const cleared = await commitMutations(url, deviceKey, batch(data, [
+        { type: 'deleteSubItem', personIndex: 0, section: 'monthlySubscriptions', row: 27 },
+        { type: 'deleteSubItem', personIndex: 0, section: 'yearlySubscriptions', row: 32 },
+        { type: 'deleteExpense', personIndex: 0, row: 5 },
+      ]));
+      const latest = cleared.snapshot.data;
+      expect(latest.people[0].openSlots).toMatchObject({ monthlySubscriptions: 1, yearlySubscriptions: 1, expenses: 1 });
+      expect(book.detailed.get(32, 3).formula).toBe('=B32/12');
+      expect(book.detailed.get(5, 4).formula).toBe('=IFERROR(B5/$I$4,0)');
+      expect(book.detailed.get(5, 6).value).toBe('');
+      const added = await commitMutations(url, deviceKey, batch(latest, [
+        { type: 'addSubItem', personIndex: 0, section: 'monthlySubscriptions', name: 'News', amount: 15, account: 'Savings' },
+      ]));
+      expect(added.snapshot.data.people[0].monthlySubscriptions[0]).toMatchObject({
+        row: 27, name: 'News', amount: 15, account: 'Savings', excludedFromTransfers: false,
+      });
+      expect(book.detailed.get(27, 4).value).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reads direct inputs and links, detects uncovered subscriptions and accepts a corrected range', () => {
+    const book = monthlyFixture();
+    const doc = book.read();
+    expect(doc.monthlyFirst).toBe(true);
+    expect(doc.sharedBills.p3MortgageBase).toBe(750);
+    const [d, , c] = doc.people;
+    expect(d.expenses.map((e) => e.linkedTarget)).toEqual([
+      'mortgage', 'taxes', 'utilities', null, 'insurance', 'monthlySubscriptions', 'yearlySubscriptions', 'yearlyBills',
+    ]);
+    expect(c.expenses.at(-1).linkedTarget).toBe('homeInsuranceHalf');
+    expect(d.monthlySubscriptions.map((s) => s.excludedFromTransfers)).toEqual([false, false, true]);
+    expect(d.monthlySubscriptions[1]).toMatchObject({ amountReadOnly: true, amount: 13, chargeDate: 'Every 4 weeks' });
+    expect(d.openSlots.monthlySubscriptions).toBe(0);
+    for (const row of [19, 20, 21]) {
+      book.detailed.set(row, 9, 0, book.detailed.get(row, 9).formula.replaceAll('$28', '$29'));
+    }
+    expect(book.read().people[0].monthlySubscriptions.at(-1).excludedFromTransfers).toBe(false);
+  });
+
+  it('writes only the new input columns across a full What-If transaction', async () => {
+    const { buildSandboxDiff } = await import('../src/engine/sandboxDiff');
+    const book = monthlyFixture();
+    const original = book.read();
+    const next = structuredClone(original);
+    const d = next.people[0];
+    d.incomeItems[0].amount = 3200;
+    d.expenses[3].account = 'Savings';
+    d.expenses[3].amount = 25;
+    d.yearlySubscriptions[0].amount = 240;
+    d.monthlySubscriptions[0].account = 'Mortgage';
+    d.monthlySubscriptions[0].amount = 15;
+    d.insuranceItems[0].amount = 220;
+    next.sharedBills.extraMortgage = 210;
+    const diff = buildSandboxDiff(original, next);
+    expect(diff.summaries.join(' ')).toContain('Account Tax → Mortgage');
+    const result = book.post('batchMutate', batch(original, diff.ops));
+    expect(result.data.people[0].monthlySubscriptions[0]).toMatchObject({ amount: 15, account: 'Mortgage', chargeDate: '13th' });
+    const read = (addr) => book.detailed.get(...coordinates(addr));
+    expect(['I2','B5','E5','F5','B24','B32','D32'].map((a) => read(a).value)).toEqual([3200,25,'Savings','3rd',220,240,'May 3']);
+    expect(read('C32').formula).toBe('=B32/12');
+    expect(read('D5').formula).toBe('=IFERROR(B5/$I$4,0)');
+    expect(book.shared.get(5, 9).value).toBe(210);
+    expect(book.calls).toHaveLength(1);
+  });
+
+  it('rejects edits to linked totals and formula amounts, full sections and inconsistent formulas', () => {
+    const book = monthlyFixture();
+    const doc = book.read();
+    for (const op of [
+      { type: 'updateExpense', row: 7, amount: 200 },
+      { type: 'deleteExpense', row: 8 },
+      { type: 'updateSubItem', section: 'monthlySubscriptions', row: 28, amount: 100 },
+      { type: 'deleteSubItem', section: 'monthlySubscriptions', row: 28 },
+    ]) {
+      expect(book.post('batchMutate', batch(doc, [{ ...op, personIndex: 0 }])).error).toBe('PROTECTED_FORMULA');
+    }
+    expect(book.post('batchMutate', batch(doc, [add('New expense')])).error).toBe('NO_SPACE');
+    expect(book.calls).toHaveLength(0);
+    book.detailed.set(20, 9, 0, book.detailed.get(20, 9).formula.replaceAll('$28', '$29'));
+    expect(book.post('readAll').error).toBe('LAYOUT');
   });
 });

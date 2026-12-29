@@ -1,8 +1,30 @@
-# Google Apps Script bridge v2
+# Google Apps Script bridge v2.1
 
-Use a copy with synthetic data for the first setup. The bridge validates a fixed-slot workbook, and older workbook layouts need preparation before v2 accepts them.
+Use the web app and Apps Script from the same revision (API `2.1.0`). Test on a disposable copy with synthetic values first. Keep the spreadsheet ID and device keys in Apps Script properties. The browser never needs the spreadsheet ID.
 
-## Prepare the workbook
+## Current workbook
+
+The bridge recognizes **Monthly Expenses** in A1 on the first person's tab. For this layout, keep the existing formulas and go directly to [Configure and deploy the bridge](#configure-and-deploy-the-bridge). No named ranges or separate mortgage-base cell are needed.
+
+**Shared Expenses** lists the three names in A3:A5. Each has one corresponding **Name’s Budget** tab. Straight and curly apostrophes are supported. The bridge reads just these four tabs.
+
+| Tab | Inputs | How the app uses them |
+| --- | --- | --- |
+| Shared Expenses | I3:I5 loans and extra payment, J11 property taxes, I12 annual insurance, I17:I19 shared utilities, J18:J19 third-person utilities | B5 supplies the fixed base in `=base+(I5/3)`. The first two people split the remainder of the rounded mortgage. Tax shares retain fractional cents. Leave I6 and I20:J20 empty. |
+| Detailed | Monthly expense names and amounts in A/B, categories in C, accounts in E, charge dates in F, income in H/I | Insurance, monthly subscriptions and annual monthly equivalents feed linked expense rows. The expense total sums the monthly rows once. |
+| Detailed breakdowns | Insurance and subscriptions in A/B. Monthly subscription accounts in C. Annual amounts in B, monthly equivalents in C. Charge dates in D where present. | The split subscription row directs each component to its own account. Transfers include the PG&E offset between Mortgage and Tax. Each of Mortgage, Tax and Savings rounds to cents, then away from zero to whole dollars. |
+| Allowance | **Money Out** in A1, expenses in A/B, categories in C, income and allowance in F/G | The amount sent to the first person rounds away from zero after deducting the allowance. Combined cash flow uses that amount plus the detailed person's leftover. |
+| Compact | **Money Out** in A1, expenses in A/B | The linked half of monthly home insurance feeds the reimbursement to the first person. It is counted once in adjusted shares. |
+
+The current workbook calculates reimbursements by finding each recipient's name anywhere in a monthly expense label, ignoring case. Use the payee buttons in the editor to avoid accidental matches. The detailed person also owes the third person the insurance breakdown total. Pairwise reimbursements keep full precision for share calculations, while payable transfers display cents.
+
+**Check subscription coverage.** The three transfer formulas must use the same subscription range. When they stop before the final subscription, the app flags the excluded rows and mirrors both the expense total and the narrower transfer totals. To include those rows, extend both the C criteria range and the B amount range in all three transfer formulas through the last subscription before its total. Refresh the app after changes.
+
+**Editing and capacity.** Charge dates are displayed from the sheet. Editing amounts, names or accounts preserves those dates. Deleting an entry also clears its literal date. A weekly expense such as `=100*52/12` is editable. Other custom formulas, including four-week subscription conversions, use the sheet's evaluated amount and remain protected. To expand a full section, insert a blank input row inside its formula ranges in Sheets, copy any percentage or monthly-equivalent formulas, verify all affected ranges and refresh. Use blank subscription slots covered by all three account formulas. The bridge never inserts or shifts rows.
+
+## Earlier named-range template only
+
+The following preparation steps apply only to the older layout that starts with yearly subscriptions. Skip this section for the current workbook.
 
 1. Name the shared tab **Shared Expenses**. In A3:A5, list three distinct names in this order: detailed, allowance, compact. Each name must have exactly one matching tab, **Name's Budget**.
 2. Create the named ranges below. Each must refer to one numeric input cell on **Shared Expenses**. The earlier addresses are convenient starting points. Put **SBC_p3MortgageBase** in its own input cell. Keep A3:D5 for names and calculated allocations.
@@ -58,7 +80,7 @@ Leave both the label and amount empty for an available slot. Assign each populat
 
 Use direct links like `='Shared Expenses'!B3` in monthly expense amounts to reflect the matching mortgage, tax or utility allocation. The app accepts the signed weekly formula form `=-12.5*52/12`. Other expense formulas keep their evaluated amount and are protected from amount edits or deletion. During What-If those custom formulas retain their last confirmed values. Open Sheets to change their source inputs.
 
-### Reimbursements
+### Earlier template reimbursements
 
 Use one explicit suffix per expense, such as `Internet (Pay Taylor)`. Review earlier labels that only mentioned a name. A plain name within a bill label has no reimbursement meaning.
 

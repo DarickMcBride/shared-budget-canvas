@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { computeBudget } from './calculator';
-import { createDemoBudget } from './demoData';
+import { createDemoBudget, createPreparedDemoBudget } from './demoData';
 import { buildSandboxDiff } from './sandboxDiff';
 
 describe('computeBudget formula engine', () => {
   it('computes shared bills, CEILING mortgage, ROUND utilities, and zero-sum settlements accurately', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     const res = computeBudget(doc);
 
     // Mortgage: ceil(2150.5 + 520.25 + 240) = ceil(2910.75) = 2911
@@ -30,7 +30,7 @@ describe('computeBudget formula engine', () => {
   });
 
   it('handles Mortgage vs Tax account split with PGE offset and Total Insurance linkage', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     const res = computeBudget(doc);
     const p1 = res.people[0];
 
@@ -45,7 +45,7 @@ describe('computeBudget formula engine', () => {
   });
 
   it('recalculates weekly groceries formula and spending allowance cashflow', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     const base = computeBudget(doc);
     const p2 = base.people[1];
     const groceries = p2.expenses.find((e) => e.name === 'Groceries')!;
@@ -60,7 +60,7 @@ describe('computeBudget formula engine', () => {
   });
 
   it('keeps zero-sum net settlement invariant when adding or removing payee expenses', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     doc.people[0].expenses.push({
       id: 'exp-new',
       row: 99,
@@ -81,7 +81,7 @@ describe('computeBudget formula engine', () => {
 
 describe('buildSandboxDiff', () => {
   it('orders deletes in descending row order and emits minimal ops', () => {
-    const live = createDemoBudget();
+    const live = createPreparedDemoBudget();
     const draft = structuredClone(live);
 
     draft.sharedBills.extraMortgage = 360;
@@ -116,7 +116,7 @@ describe('buildSandboxDiff', () => {
 
 describe('household finance regressions', () => {
   it('keeps a zero-income deficit in person and combined cash flow', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     doc.people[1].incomeItems[0].amount = 0;
     const result = computeBudget(doc);
     expect(result.people[1].leftOver).toBeCloseTo(-3005.49);
@@ -126,7 +126,7 @@ describe('household finance regressions', () => {
   });
 
   it('assigns one payee only and sums the amounts from displayed payable cents', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     const example = { ...doc.people[0].expenses[0], linked: false, linkedTarget: null };
     doc.people.forEach((person) => { person.expenses = []; person.insuranceItems = []; });
     doc.people[1].name = 'Ann';
@@ -145,7 +145,7 @@ describe('household finance regressions', () => {
   });
 
   it('ceilings the exact mortgage sum and assigns each shared cent once', () => {
-    const doc = createDemoBudget();
+    const doc = createPreparedDemoBudget();
     Object.assign(doc.sharedBills, {
       firstLoan: 2150, secondLoan: 520.22, extraMortgage: 240.78, propertyTaxesMonthly: 1200.01,
     });
@@ -156,11 +156,58 @@ describe('household finance regressions', () => {
   });
 
   it('lists the actual account change and omits unchanged fields from an update', () => {
-    const base = createDemoBudget();
+    const base = createPreparedDemoBudget();
     const draft = structuredClone(base);
     draft.people[0].expenses[5].account = 'Tax';
     const diff = buildSandboxDiff(base, draft);
     expect(diff.ops).toEqual([{ type: 'updateExpense', personIndex: 0, row: 29, account: 'Tax' }]);
     expect(diff.summaries[0]).toContain('Account Mortgage → Tax');
+  });
+});
+
+describe('monthly-first workbook calculations', () => {
+  it('keeps fractional shares, then rounds the allowance transfer before combining cash flow', () => {
+    const doc = createDemoBudget();
+    doc.sharedBills.extraMortgage = 240.01;
+    doc.sharedBills.propertyTaxesMonthly = 1200.01;
+    const { shared, people, combined } = computeBudget(doc);
+    expect(shared.shares[0].mortgage).toBeCloseTo((2911 - 1500 - 240.01 / 3) / 2, 9);
+    expect(shared.shares[0].mortgage).toBe(shared.shares[1].mortgage);
+    shared.shares.forEach((s) => expect(s.taxes).toBeCloseTo(1200.01 / 3, 9));
+    expect(people[1].leftOverAfterAllowance).toBe(645);
+    expect(combined.leftOver).toBeCloseTo(people[0].leftOver + 645);
+    expect(combined.weekly).toBeCloseTo(combined.leftOver * 12 / 52);
+    doc.people[1].incomeItems[0].amount = 0;
+    expect(computeBudget(doc).people[1].leftOverAfterAllowance).toBe(-3456);
+  });
+
+  it('counts annual and monthly items once and rounds each transfer independently', () => {
+    const doc = createDemoBudget();
+    const base = computeBudget(doc).people[0];
+    expect(base.totalExpenses).toBeCloseTo(3579.5 + (368 + 2150) / 12);
+    expect(base.addToTaxAccount).toBe(331);
+    expect(base.addToSavingsAccount).toBe(230);
+    expect(base.addToMortgageAccount).toBe(3229);
+    expect(base.totalTransfers).toBe(3229 + 331 + 230);
+    const d = doc.people[0];
+    d.monthlySubscriptions[0].excludedFromTransfers = true;
+    d.yearlyBills[0].amount += 120;
+    d.monthlySubscriptions[1].account = 'Savings';
+    const next = computeBudget(doc).people[0];
+    expect(next.totalExpenses - base.totalExpenses).toBeCloseTo(10);
+    expect(next.addToSavingsAccount).toBe(238);
+    expect(next.addToTaxAccount).toBe(313);
+    expect(next.categoryBreakdown.reduce((n, c) => n + c.amount, 0)).toBeCloseTo(next.totalExpenses);
+  });
+
+  it('recomputes the compact home insurance payment without adding it again to the shared total', () => {
+    const doc = createDemoBudget();
+    const base = computeBudget(doc);
+    doc.sharedBills.homeInsuranceAnnual += 240;
+    const next = computeBudget(doc);
+    expect(next.people[2].totalExpenses - base.people[2].totalExpenses).toBeCloseTo(10);
+    expect(next.settlements.netP3ToP1 - base.settlements.netP3ToP1).toBeCloseTo(10);
+    expect(next.shared.shares[2].total - base.shared.shares[2].total).toBe(10);
+    expect(next.people[0].totalExpenses).toBe(base.people[0].totalExpenses);
   });
 });

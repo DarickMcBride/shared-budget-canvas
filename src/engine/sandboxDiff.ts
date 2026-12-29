@@ -137,6 +137,7 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
 
     // Sub-item sections (Yearly Subs, Yearly Bills, Insurance)
     const sections: { key: SubSectionType; label: string }[] = [
+      { key: 'monthlySubscriptions', label: 'Monthly Subscription' },
       { key: 'yearlySubscriptions', label: 'Yearly Sub' },
       { key: 'yearlyBills', label: 'Yearly Bill' },
       { key: 'insurance', label: 'Insurance' },
@@ -165,6 +166,10 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
             op.name = di.name;
             changes.push(`Name ${li.name} → ${di.name}`);
           }
+          if (key === 'monthlySubscriptions' && li.account !== di.account) {
+            op.account = di.account;
+            changes.push(`Account ${li.account} → ${di.account}`);
+          }
           if (li.amount !== di.amount) {
             op.amount = di.amount;
             changes.push(`Amount ${fmt(li.amount)} → ${fmt(di.amount)}`);
@@ -179,8 +184,9 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
       dList.forEach((di) => {
         if (!lMap.has(di.id)) {
           addOps.push({
-            op: { type: 'addSubItem', personIndex: idx, section: key, name: di.name, amount: di.amount },
-            summary: `${dp.name} (${label}): Add "${di.name}" (${fmt(di.amount)})`,
+            op: { type: 'addSubItem', personIndex: idx, section: key, name: di.name, amount: di.amount,
+              ...(di.account && { account: di.account }) },
+            summary: `${dp.name} (${label}): Add "${di.name}" (${[fmt(di.amount), di.account].filter(Boolean).join(', ')})`,
           });
         }
       });

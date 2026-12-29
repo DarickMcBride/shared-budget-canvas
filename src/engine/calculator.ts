@@ -1,4 +1,5 @@
 import type {
+  AccountType,
   BudgetDocument,
   CategoryBreakdown,
   ComputedBudget,
@@ -21,20 +22,27 @@ function cents(value: number): number {
   return Math.sign(value) * Math.round((Math.abs(value) + 1e-10) * 100);
 }
 
+// Sheets ROUNDUP rounds away from zero. Ignore floating-point noise at exact integers.
+function roundUp(value: number): number {
+  return Math.sign(value) * Math.ceil(Math.abs(value) - 1e-9);
+}
+
 export function computeBudget(doc: BudgetDocument): ComputedBudget {
   const b = doc.sharedBills;
   const p0 = doc.people[0];
   const p1 = doc.people[1];
   const p2 = doc.people[2];
 
-  // Allocate in cents so mortgage and tax shares reconcile to their inputs.
+  // Monthly-first formulas retain fractional shares through the final CEILING.
+  // Earlier prepared workbooks assign each remainder in whole cents.
+  const monthlyFirst = doc.monthlyFirst;
   const totalMortgage = Math.ceil((cents(b.firstLoan) + cents(b.secondLoan) + cents(b.extraMortgage)) / 100);
   const p3MortgageCents = cents(b.p3MortgageBase) + Math.round(cents(b.extraMortgage) / 3);
   const remainingMortgage = totalMortgage * 100 - p3MortgageCents;
   const p1MortgageCents = Math.floor(remainingMortgage / 2);
-  const p1Mortgage = p1MortgageCents / 100;
-  const p2Mortgage = (remainingMortgage - p1MortgageCents) / 100;
-  const p3Mortgage = p3MortgageCents / 100;
+  const p3Mortgage = monthlyFirst ? b.p3MortgageBase + b.extraMortgage / 3 : p3MortgageCents / 100;
+  const p1Mortgage = monthlyFirst ? (totalMortgage - p3Mortgage) / 2 : p1MortgageCents / 100;
+  const p2Mortgage = monthlyFirst ? p1Mortgage : (remainingMortgage - p1MortgageCents) / 100;
 
   const propertyTaxesMonthly = b.propertyTaxesMonthly;
   const propertyTaxesAnnual = propertyTaxesMonthly * 12;
@@ -44,8 +52,8 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
   const totalTaxesInsuranceMonthly = propertyTaxesMonthly + homeInsuranceMonthly;
 
   const taxCents = cents(propertyTaxesMonthly);
-  const eachTaxShare = Math.floor(taxCents / 3) / 100;
-  const p3TaxShare = (taxCents - Math.floor(taxCents / 3) * 2) / 100;
+  const eachTaxShare = monthlyFirst ? propertyTaxesMonthly / 3 : Math.floor(taxCents / 3) / 100;
+  const p3TaxShare = monthlyFirst ? eachTaxShare : (taxCents - Math.floor(taxCents / 3) * 2) / 100;
   const p3TrashWater = Math.round(b.trashWater / 3);
   const sharedUtilitiesCents = cents(b.trashWater) + cents(b.smud) + cents(b.pge);
   const sharedUtilitiesTotal = sharedUtilitiesCents / 100;
@@ -67,6 +75,7 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
     const otherNames = doc.people.filter((_, i) => i !== idx).map((x) => x.name);
     const totalIncome = sum(person.incomeItems.map((i) => i.amount));
     const totalInsurance = sum(person.insuranceItems.map((i) => i.amount));
+    const monthlySubsTotal = sum(person.monthlySubscriptions.map((i) => i.amount));
     const yearlySubsTotal = sum(person.yearlySubscriptions.map((i) => i.amount));
     const yearlySubsMonthly = yearlySubsTotal / 12;
     const yearlyBillsTotal = sum(person.yearlyBills.map((i) => i.amount));
@@ -81,31 +90,39 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
         else if (exp.linkedTarget === 'taxes') computedAmount = myShared.taxes;
         else if (exp.linkedTarget === 'utilities') computedAmount = myShared.utilities;
         else if (exp.linkedTarget === 'insurance') computedAmount = totalInsurance;
+        else if (exp.linkedTarget === 'monthlySubscriptions') computedAmount = monthlySubsTotal;
+        else if (exp.linkedTarget === 'yearlySubscriptions') computedAmount = yearlySubsMonthly;
+        else if (exp.linkedTarget === 'yearlyBills') computedAmount = yearlyBillsMonthly;
+        else if (exp.linkedTarget === 'homeInsuranceHalf') computedAmount = homeInsuranceMonthly / 2;
       }
       return {
         ...exp,
         computedAmount,
         percentOfIncome: totalIncome > 0 ? computedAmount / totalIncome : 0,
-        payeeName: detectPayeeName(exp.name, otherNames),
+        payeeName: monthlyFirst
+          ? otherNames.find((name) => exp.name.toLowerCase().includes(name.toLowerCase())) ?? null
+          : detectPayeeName(exp.name, otherNames),
       };
     });
 
     let addToMortgageAccount: number | null = null;
     let addToTaxAccount: number | null = null;
-    let totalExpenses = 0;
+    let addToSavingsAccount: number | null = null;
+    let totalTransfers: number | null = null;
+    const totalExpenses = sum(computedExpenses.map((e) => e.computedAmount));
 
     if (person.layout === 'detailed') {
-      const mortSum = sum(
-        computedExpenses.filter((e) => (e.account || 'Mortgage') !== 'Tax').map((e) => e.computedAmount)
-      );
-      const taxSum = sum(
-        computedExpenses.filter((e) => e.account === 'Tax').map((e) => e.computedAmount)
-      );
-      addToMortgageAccount = mortSum - b.pge;
-      addToTaxAccount = taxSum + b.pge;
-      totalExpenses = addToMortgageAccount + addToTaxAccount;
-    } else {
-      totalExpenses = sum(computedExpenses.map((e) => e.computedAmount));
+      function transfer(account: AccountType, offset = 0) {
+        const expenses = sum(computedExpenses.filter((e) => e.account === account).map((e) => e.computedAmount));
+        const subscriptions = sum(person.monthlySubscriptions
+          .filter((s) => s.account === account && !s.excludedFromTransfers).map((s) => s.amount));
+        const amount = expenses + subscriptions + offset;
+        return monthlyFirst ? roundUp(cents(amount) / 100) : amount;
+      }
+      addToMortgageAccount = transfer('Mortgage', -b.pge);
+      addToTaxAccount = transfer('Tax', b.pge);
+      if (monthlyFirst) addToSavingsAccount = transfer('Savings');
+      totalTransfers = addToMortgageAccount + addToTaxAccount + (addToSavingsAccount ?? 0);
     }
 
     const leftOver = person.layout === 'compact' ? 0 : totalIncome - totalExpenses;
@@ -117,20 +134,23 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
     let biweeklyAfterAllowance: number | null = null;
     if (person.layout === 'allowance' && person.monthlySpendingAllowance !== null) {
       leftOverAfterAllowance = leftOver - person.monthlySpendingAllowance;
+      if (monthlyFirst) leftOverAfterAllowance = roundUp(leftOverAfterAllowance);
       weeklyAfterAllowance = (leftOverAfterAllowance * 12) / 52;
       biweeklyAfterAllowance = weeklyAfterAllowance * 2;
     }
 
-    // Use one explicit payee per expense.
+    // Monthly-first SUMIFs match a name anywhere. Older templates use a single suffix.
     const owedByTarget: Record<string, number> = Object.create(null);
     for (const target of doc.people) {
       if (target.index === idx) continue;
       let total = sum(
         computedExpenses
-          .filter((e) => e.linkedTarget !== 'insurance' && e.payeeName === target.name)
+          .filter((e) => monthlyFirst
+            ? e.name.toLowerCase().includes(target.name.toLowerCase())
+            : e.linkedTarget !== 'insurance' && e.payeeName === target.name)
           .map((e) => e.computedAmount)
       );
-      // Person 1 (detailed) adds Total Insurance to Person 3 (sheet formula: SUMIF(..., "*P3*", ...) + C36)
+      // The detailed budget also reimburses the compact person for insurance.
       if (person.layout === 'detailed' && target.index === 2) {
         total += totalInsurance;
       }
@@ -171,6 +191,9 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
       biweeklyAfterAllowance,
       addToMortgageAccount,
       addToTaxAccount,
+      addToSavingsAccount,
+      totalTransfers,
+      monthlySubsTotal,
       totalInsurance,
       yearlySubsTotal,
       yearlySubsMonthly,
@@ -194,12 +217,15 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
   const p3OwedToP1 = cp2?.owedByTarget[p0.name] || 0;
   const p1OwedToP3 = cp0?.owedByTarget[p2.name] || 0;
 
-  const net21 = cents(p2OwedToP1 - p1OwedToP2);
-  const net23 = cents(p2OwedToP3 - p3OwedToP2);
-  const net31 = cents(p3OwedToP1 - p1OwedToP3);
-  const netP2ToP1 = net21 / 100;
-  const netP2ToP3 = net23 / 100;
-  const netP3ToP1 = net31 / 100;
+  const raw21 = p2OwedToP1 - p1OwedToP2;
+  const raw23 = p2OwedToP3 - p3OwedToP2;
+  const raw31 = p3OwedToP1 - p1OwedToP3;
+  const net21 = cents(raw21);
+  const net23 = cents(raw23);
+  const net31 = cents(raw31);
+  const netP2ToP1 = monthlyFirst ? raw21 : net21 / 100;
+  const netP2ToP3 = monthlyFirst ? raw23 : net23 / 100;
+  const netP3ToP1 = monthlyFirst ? raw31 : net31 / 100;
 
   const p1Position = net21 + net31;
   const p2Position = -net21 - net23;
@@ -207,32 +233,35 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
   const totalNetCheck = (p1Position + p2Position + p3Position) / 100;
 
   const transfers: NetTransfer[] = [];
-  if (Math.abs(netP2ToP1) >= 0.005) {
+  if (net21 !== 0) {
     transfers.push(
       netP2ToP1 > 0
-        ? { fromIndex: 1, fromName: p1.name, toIndex: 0, toName: p0.name, amount: netP2ToP1 }
-        : { fromIndex: 0, fromName: p0.name, toIndex: 1, toName: p1.name, amount: -netP2ToP1 }
+        ? { fromIndex: 1, fromName: p1.name, toIndex: 0, toName: p0.name, amount: net21 / 100 }
+        : { fromIndex: 0, fromName: p0.name, toIndex: 1, toName: p1.name, amount: -net21 / 100 }
     );
   }
-  if (Math.abs(netP2ToP3) >= 0.005) {
+  if (net23 !== 0) {
     transfers.push(
       netP2ToP3 > 0
-        ? { fromIndex: 1, fromName: p1.name, toIndex: 2, toName: p2.name, amount: netP2ToP3 }
-        : { fromIndex: 2, fromName: p2.name, toIndex: 1, toName: p1.name, amount: -netP2ToP3 }
+        ? { fromIndex: 1, fromName: p1.name, toIndex: 2, toName: p2.name, amount: net23 / 100 }
+        : { fromIndex: 2, fromName: p2.name, toIndex: 1, toName: p1.name, amount: -net23 / 100 }
     );
   }
-  if (Math.abs(netP3ToP1) >= 0.005) {
+  if (net31 !== 0) {
     transfers.push(
       netP3ToP1 > 0
-        ? { fromIndex: 2, fromName: p2.name, toIndex: 0, toName: p0.name, amount: netP3ToP1 }
-        : { fromIndex: 0, fromName: p0.name, toIndex: 2, toName: p2.name, amount: -netP3ToP1 }
+        ? { fromIndex: 2, fromName: p2.name, toIndex: 0, toName: p0.name, amount: net31 / 100 }
+        : { fromIndex: 0, fromName: p0.name, toIndex: 2, toName: p2.name, amount: -net31 / 100 }
     );
   }
 
-  // Legacy monthly share totals include the adjustments shown separately in the UI.
+  // The two adjusted shares use the net reimbursement to the first person.
   const share0Total = p1Mortgage + eachTaxShare + p1Utilities;
-  const share1Total = Math.ceil((cents(p2Mortgage) + cents(eachTaxShare) + cents(p2Utilities) + net21) / 100);
-  const share2Total = Math.ceil(
+  const share1Total = monthlyFirst
+    ? Math.ceil(p2Mortgage + eachTaxShare + p2Utilities + raw21 - 1e-9)
+    : Math.ceil((cents(p2Mortgage) + cents(eachTaxShare) + cents(p2Utilities) + net21) / 100);
+  // Home insurance is already in the compact person's reimbursement.
+  const share2Total = monthlyFirst ? Math.ceil(p3Mortgage + p3TaxShare + p3Utilities + raw31 - 1e-9) : Math.ceil(
     ((cents(p3Mortgage) + cents(p3TaxShare) + cents(p3Utilities) + net31) * 24 + cents(homeInsuranceAnnual)) / 2400
   );
 
@@ -270,9 +299,10 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
   ];
 
   // Combined Couple (Person 1 + Person 2)
-  const combinedLeftOver = (cp0?.leftOver || 0) + (cp1?.leftOver || 0);
+  const beforeAllowance = cp0.leftOver + cp1.leftOver;
   const combinedAfterAllowance = (cp0.leftOverAfterAllowance ?? cp0.leftOver) +
     (cp1.leftOverAfterAllowance ?? cp1.leftOver);
+  const combinedLeftOver = monthlyFirst ? combinedAfterAllowance : beforeAllowance;
   const annualMonthlyReserve = cp0.yearlySubsMonthly + cp0.yearlyBillsMonthly +
     cp1.yearlySubsMonthly + cp1.yearlyBillsMonthly;
   const baseShareTotal = sum(shares.map((share) => share.baseBillsTotal));
@@ -305,14 +335,15 @@ export function computeBudget(doc: BudgetDocument): ComputedBudget {
       netP2ToP3,
       netP3ToP1,
       positions: [
-        { personIndex: 0, name: p0.name, netPosition: p1Position / 100 },
-        { personIndex: 1, name: p1.name, netPosition: p2Position / 100 },
-        { personIndex: 2, name: p2.name, netPosition: p3Position / 100 },
+        { personIndex: 0, name: p0.name, netPosition: monthlyFirst ? raw21 + raw31 : p1Position / 100 },
+        { personIndex: 1, name: p1.name, netPosition: monthlyFirst ? -raw21 - raw23 : p2Position / 100 },
+        { personIndex: 2, name: p2.name, netPosition: monthlyFirst ? raw23 - raw31 : p3Position / 100 },
       ],
       totalNetCheck,
       transfers,
     },
     combined: {
+      beforeAllowance,
       leftOver: combinedLeftOver,
       weekly: combinedWeekly,
       biweekly: combinedBiweekly,

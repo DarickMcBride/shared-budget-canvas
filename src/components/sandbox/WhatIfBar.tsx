@@ -53,7 +53,7 @@ export const WhatIfBar: React.FC = () => {
 
   if (!sandboxActive || !activeDoc || !sandboxBaseComputed || !activeComputed) return null;
 
-  const deltaCombined = activeComputed.combined.leftOver - sandboxBaseComputed.combined.leftOver;
+  const deltaCombined = activeComputed.combined.beforeAllowance - sandboxBaseComputed.combined.beforeAllowance;
   const allowanceDelta = activeComputed.combined.afterAllowance - sandboxBaseComputed.combined.afterAllowance;
   const reserveDelta = activeComputed.combined.annualMonthlyReserve - sandboxBaseComputed.combined.annualMonthlyReserve;
   const frozen = committing || syncStatus === 'unknown' || syncStatus === 'saving';
@@ -266,7 +266,7 @@ export const WhatIfBar: React.FC = () => {
               <span className="font-bold text-amber-700 dark:text-amber-300">What-If</span>
               <span className="mx-1.5 text-amber-600/60 dark:text-amber-400/50">·</span>
               <span className="tabular-nums font-semibold">
-                {fmtSignedCurrency(deltaCombined)}/mo
+                {fmtSignedCurrency(deltaCombined)}/mo before allowance
               </span>
               <span className="block text-slate-600 dark:text-slate-300 tabular-nums">
                 {fmtSignedCurrency(allowanceDelta)}/mo after allowance · {fmtSignedCurrency(reserveDelta)}/mo reserves

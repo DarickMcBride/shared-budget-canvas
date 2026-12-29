@@ -91,14 +91,17 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
     } else if (target.kind === 'subItem') {
       setName(target.item.name);
       setAmountStr(String(target.item.amount));
+      setAccount(target.item.account ?? 'Savings');
       setIsWeekly(false);
     } else if (target.kind === 'addSubItem') {
+      setAccount('Savings');
       setName('');
       setAmountStr('');
       setIsWeekly(false);
     }
   }, [target, openedFrom]);
 
+  const subscription = 'section' in target && target.section === 'monthlySubscriptions';
   const personIdx = 'personIndex' in target ? target.personIndex : -1;
   const person = personIdx >= 0 ? openedFrom.people[personIdx] : null;
   const otherPeople = person
@@ -127,7 +130,15 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
       setError('Use the payee buttons to add a reimbursement.');
       return;
     }
-    const cleanName = isExpense && baseName ? applyPayeeTag(baseName, payee) : baseName;
+    if (isExpense && openedFrom.monthlyFirst && otherPeople.some((other) => baseName.toLowerCase().includes(other.toLowerCase()))) {
+      setError('The sheet counts names anywhere in an expense as reimbursements. Remove the name and use the payee buttons.');
+      return;
+    }
+    const proposedName = isExpense && baseName ? applyPayeeTag(baseName, payee) : baseName;
+    // Keep the workbook's original "(pay ...)" casing on amount-only changes.
+    const cleanName = target.kind === 'expense' &&
+      proposedName === applyPayeeTag(target.item.name, detectPayeeName(target.item.name, otherPeople))
+      ? target.item.name : proposedName;
     if (['income', 'expense', 'addExpense', 'subItem', 'addSubItem'].includes(target.kind) && !cleanName) {
       setError('Enter a name for this entry.');
       return;
@@ -172,11 +183,13 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
         } else {
           const list = target.section === 'insurance' ? p.insuranceItems : p[target.section];
           if (target.kind === 'addSubItem') {
-            list.push({ id: crypto.randomUUID(), row: -1, name: cleanName, amount: parsedNum });
+            list.push({ id: crypto.randomUUID(), row: -1, name: cleanName, amount: parsedNum,
+              ...(subscription && { account, excludedFromTransfers: false }) });
           } else {
             const item = list.find((entry) => entry.id === target.item.id);
             if (item) {
               item.name = cleanName;
+              if (subscription) item.account = account;
               if (!amountReadOnly) item.amount = parsedNum;
             }
           }
@@ -250,7 +263,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
     'Personal & Leisure',
     'Debt',
   ];
-  const categoryOptions = Array.from(
+  const categoryOptions = person?.openSlots?.categories === 0 ? person.categories : Array.from(
     new Set([...(person?.categories || []), ...defaultCategories])
   );
 
@@ -304,7 +317,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
                   : isWeekly
                   ? 'Weekly Amount ($/wk)'
                   : target.kind === 'subItem' || target.kind === 'addSubItem'
-                  ? target.section === 'insurance'
+                  ? target.section === 'insurance' || subscription
                     ? 'Monthly Amount ($)'
                     : 'Annual Amount ($/yr)'
                   : 'Monthly Amount ($)'}
@@ -390,18 +403,18 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
           )}
 
           {/* Account selector for detailed layout */}
-          {isExpenseForm && person?.layout === 'detailed' && (
+          {(isExpenseForm || subscription) && person?.layout === 'detailed' && (
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Bank Account Bucket
               </label>
-              <div className="grid grid-cols-2 gap-2">
-                {(['Mortgage', 'Tax'] as AccountType[]).map((acct) => (
+              <div className="flex flex-wrap gap-2">
+                {((openedFrom.monthlyFirst ? ['Mortgage', 'Tax', 'Savings'] : ['Mortgage', 'Tax']) as AccountType[]).map((acct) => (
                   <button
                     key={acct}
                     type="button"
                     onClick={() => setAccount(acct)}
-                    className={`min-h-[44px] rounded-2xl text-sm font-semibold transition cursor-pointer ${
+                    className={`flex-1 px-2 min-h-[44px] rounded-2xl text-sm font-semibold transition cursor-pointer ${
                       account === acct
                         ? 'bg-sky-500 text-slate-950'
                         : 'surface-elevated text-slate-600 dark:text-slate-300'
@@ -452,6 +465,12 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             </div>
           )}
 
+          {target.kind === 'subItem' && target.item.excludedFromTransfers && (
+            <p className="text-xs text-amber-600 dark:text-amber-300">This row is outside the sheet’s account transfer formulas.</p>
+          )}
+          {confirmDelete && (target.kind === 'expense' || target.kind === 'subItem') && target.item.chargeDate && (
+            <p className="text-xs">Deleting this entry will also clear its charge date.</p>
+          )}
           {stale && <p role="status" className="text-xs">The sheet changed. Reopen this editor from the current budget.</p>}
           {error && !stale && (
             <div role="alert" className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2 text-xs text-rose-500 dark:text-rose-300">

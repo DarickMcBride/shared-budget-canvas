@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import type { AccountType, ComputedExpense } from '../../engine/types';
+import type { AccountType, ComputedExpense, SubItem } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
 import { ModalSheet } from '../layout/ModalSheet';
 import { fmtCurrency, getCategoryStyle, PERSON_ACCENTS } from '../../utils/format';
@@ -16,6 +16,7 @@ interface SearchRow {
   personIndex: number;
   personName: string;
   expense: ComputedExpense;
+  subscription?: SubItem;
 }
 
 export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
@@ -31,15 +32,23 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
   const [payeeFilter, setPayeeFilter] = useState<string | null>(null);
 
   const allRows = useMemo<SearchRow[]>(() => {
-    if (!activeComputed) return [];
+    if (!activeComputed || !activeDoc) return [];
     const rows: SearchRow[] = [];
     activeComputed.people.forEach((p) => {
       p.expenses.forEach((exp) => {
-        rows.push({ personIndex: p.index, personName: p.name, expense: exp });
+        if (exp.linkedTarget === 'monthlySubscriptions') {
+          // Replace the rollup with its components so filtered totals count it once.
+          for (const subscription of activeDoc.people[p.index].monthlySubscriptions) {
+            rows.push({
+              personIndex: p.index, personName: p.name, subscription,
+              expense: { ...exp, ...subscription, account: subscription.account ?? null, computedAmount: subscription.amount },
+            });
+          }
+        } else rows.push({ personIndex: p.index, personName: p.name, expense: exp });
       });
     });
     return rows;
-  }, [activeComputed]);
+  }, [activeComputed, activeDoc]);
 
   const allCategories = useMemo(() => {
     const s = new Set<string>();
@@ -142,7 +151,7 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
               </button>
             ))}
             <span className="w-px bg-slate-300 dark:bg-slate-700 mx-1 my-1 shrink-0" />
-            {(['Mortgage', 'Tax'] as AccountType[]).map((acct) => (
+            {((activeDoc.monthlyFirst ? ['Mortgage', 'Tax', 'Savings'] : ['Mortgage', 'Tax']) as AccountType[]).map((acct) => (
               <button
                 key={acct}
                 type="button"
@@ -212,8 +221,12 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
                 type="button"
                 onClick={() => {
                   onClose();
-                  if (row.expense.linked) {
-                    setActiveTab('household');
+                  if (row.subscription) {
+                    onSelectEdit({ kind: 'subItem', section: 'monthlySubscriptions', item: row.subscription,
+                      personIndex: row.personIndex, sectionLabel: 'Monthly Subscription' });
+                  } else if (row.expense.linked) {
+                    const local = ['insurance', 'yearlyBills', 'yearlySubscriptions'].includes(row.expense.linkedTarget ?? '');
+                    setActiveTab(local ? '0' : 'household');
                   } else {
                     const rawItem = activeDoc.people[row.personIndex].expenses.find(
                       (e) => e.id === row.expense.id

@@ -1,5 +1,5 @@
 /** Shared Budget Canvas bridge. See APPS_SCRIPT_SETUP.md for the workbook contract. */
-var API_VERSION = '2.0.0';
+var API_VERSION = '2.1.0';
 var SHARED_FIELDS = ['firstLoan', 'secondLoan', 'extraMortgage', 'propertyTaxesMonthly',
   'homeInsuranceAnnual', 'trashWater', 'smud', 'pge', 'p3Smud', 'p3Pge'];
 var RECEIPTS = 'SBC_MUTATION_V2';
@@ -7,7 +7,8 @@ var REVISION_KEY = 'SBC_REVISION_V2';
 var REVISION_CLAIMS = 'SBC_REVISION_CLAIM_V2';
 var REQUEST_LIFETIME = 24 * 60 * 60 * 1000;
 var RESERVED_LABELS = [
-  'yearly subscriptions', 'yearly bills', 'insurance', 'monthly expenses',
+  'total monthly expenses', 'total monthly subscriptions', 'total yearly subscriptions', 'total yearly bills',
+  'monthly subscriptions breakdown', 'insurance breakdown (monthly)', 'yearly subscriptions', 'yearly bills', 'insurance', 'monthly expenses',
   'add to mortgage account', 'add to tax account', 'total expenses', 'spending by category',
   'total', 'money in', 'total income', 'monthly spending allowance'
 ];
@@ -136,6 +137,10 @@ function plainText_(value, allowInsurance) {
 function detectLinkedTarget_(formula, anchors, personIndex, row) {
   if (!formula) return { linked: false, linkedTarget: null };
   var normalized = canonicalFormula_(formula);
+  if (anchors && anchors.monthlyFirst) {
+    if (anchors.links && anchors.links[row]) return { linked: true, linkedTarget: anchors.links[row].target };
+    if (personIndex === 2 && normalized === "='SHARED EXPENSES'!J12/2") return { linked: true, linkedTarget: 'homeInsuranceHalf' };
+  }
   var match = String(formula).trim().match(/^=\s*'Shared Expenses'!\$?([BCD])\$?([345])\s*$/i);
   if (match && Number(match[2]) === personIndex + 3) {
     return { linked: true, linkedTarget: { B: 'mortgage', C: 'taxes', D: 'utilities' }[match[1].toUpperCase()] };
@@ -149,7 +154,7 @@ function detectLinkedTarget_(formula, anchors, personIndex, row) {
 
 function canonicalFormula_(formula) {
   // Callers use this only for comparisons of known references and numeric formulas.
-  return String(formula || '').split(/("(?:[^"]|"")*")/).map(function (part, index) {
+  return String(formula || '').split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/).map(function (part, index) {
     return index % 2 ? part.toUpperCase() : part.replace(/[\s$]/g, '').toUpperCase();
   }).join('').replace(/^=SUM\(([A-Z]+\d+):\1\)$/, '=SUM($1)');
 }
@@ -164,6 +169,7 @@ function discoverContext_(ss) {
     return row[0];
   });
   var seen = Object.create(null);
+  var monthlyFirst;
   var people = names.map(function (name, index) {
     var key = normStr_(name);
     require_(!seen[key] && !/[()\x00-\x1f]/.test(name), 'LAYOUT');
@@ -172,6 +178,11 @@ function discoverContext_(ss) {
     var matches = ss.getSheets().filter(function (candidate) { return normStr_(candidate.getName()) === title; });
     require_(matches.length === 1, 'LAYOUT');
     var sheet = matches[0];
+    if (index === 0) monthlyFirst = normStr_(sheet.getRange(1, 1).getValue()) === 'monthly expenses';
+    if (monthlyFirst) {
+      return { index: index, name: name, sheet: sheet, layout: ['detailed', 'allowance', 'compact'][index],
+        anchors: monthlyAnchors_(sheet, index, names) };
+    }
     var layout = detectLayout_(sheet);
     require_(layout === ['detailed', 'allowance', 'compact'][index], 'LAYOUT');
     var a = layout === 'detailed' ? scanDetailedAnchors_(sheet) :
@@ -179,7 +190,7 @@ function discoverContext_(ss) {
     validateLayout_(sheet, layout, a);
     return { index: index, name: name, sheet: sheet, layout: layout, anchors: a };
   });
-  return { sharedSheet: sharedSheet, people: people };
+  return { sharedSheet: sharedSheet, people: people, monthlyFirst: monthlyFirst };
 }
 
 function detectLayout_(sheet) {
@@ -352,202 +363,288 @@ function scanCompactAnchors_(sheet) {
   return a;
 }
 
-function readDetailedPerson_(p) {
-  var sh = p.sheet;
-  var a = p.anchors;
-  var maxR = sh.getLastRow();
-  var vals = sh.getRange(1, 1, maxR, 11).getValues();
-  var forms = sh.getRange(1, 1, maxR, 11).getFormulas();
-
-  var incomeItems = [];
-  for (var r = a.incStart; r <= a.incEnd; r++) {
-    var nm = slotLabel_(vals[r - 1][6], forms[r - 1][6], vals[r - 1][7], forms[r - 1][7]);
-    if (!nm) continue;
-    incomeItems.push({ id: 'inc-' + p.index + '-' + r, row: r, name: nm, amount: toNum_(vals[r - 1][7]), amountReadOnly: !!forms[r - 1][7] });
+// The monthly-first workbook uses the same A/B expense columns on all three tabs.
+// Locate section boundaries by label. Formulas below must cover those exact rows.
+function monthlyAnchors_(sh, index, names) {
+  var grid = sh.getRange(1, 1, sh.getLastRow(), 9).getValues();
+  function find(col, label, start, end) {
+    var match = 0;
+    for (var r = start || 1; r <= (end || grid.length); r++) {
+      if (normStr_(grid[r - 1][col - 1]) !== normStr_(label)) continue;
+      require_(!match && !sh.getRange(r, col).getFormula(), 'LAYOUT');
+      match = r;
+    }
+    require_(match, 'LAYOUT');
+    return match;
   }
-
-  var yearlySubscriptions = [];
-  for (var r2 = a.ysHeader + 1; r2 <= a.ysEnd; r2++) {
-    var nm2 = slotLabel_(vals[r2 - 1][1], forms[r2 - 1][1], vals[r2 - 1][2], forms[r2 - 1][2]);
-    if (!nm2) continue;
-    yearlySubscriptions.push({ id: 'ys-' + p.index + '-' + r2, row: r2, name: nm2, amount: toNum_(vals[r2 - 1][2]), amountReadOnly: !!forms[r2 - 1][2] });
+  var detailed = index === 0, side = detailed ? 8 : 6;
+  require_(normStr_(grid[0][0]) === (detailed ? 'monthly expenses' : 'money out'), 'LAYOUT');
+  var total = find(1, detailed ? 'Total Monthly Expenses' : 'Total Expenses');
+  var a = { monthlyFirst: true, mStart: 2, mEnd: total - 1, totExpRow: total };
+  require_(total > 2, 'LAYOUT');
+  if (index === 2) {
+    a.owedToP2Row = 2;
+    a.owedToP1Row = 3;
+    return a;
   }
-
-  var yearlyBills = [];
-  for (var r3 = a.ybHeader + 1; r3 <= a.ybEnd; r3++) {
-    var nm3 = slotLabel_(vals[r3 - 1][1], forms[r3 - 1][1], vals[r3 - 1][2], forms[r3 - 1][2]);
-    if (!nm3) continue;
-    yearlyBills.push({ id: 'yb-' + p.index + '-' + r3, row: r3, name: nm3, amount: toNum_(vals[r3 - 1][2]), amountReadOnly: !!forms[r3 - 1][2] });
+  a.catStart = find(1, 'Spending by Category', total + 1) + 1;
+  a.catTotal = find(1, 'Total', a.catStart);
+  a.catEnd = a.catTotal - 1;
+  a.incStart = find(side, 'Money In') + 1;
+  a.incTotal = find(side, 'Total Income');
+  a.incEnd = a.incTotal - 1;
+  a.leftOverRow = find(side, detailed ? 'Left Over' : 'Income minus expenses');
+  require_(a.catEnd >= a.catStart && a.incEnd >= a.incStart && a.leftOverRow > a.incTotal, 'LAYOUT');
+  a.owedToP3Row = find(side, names[index] + ' owed to ' + names[2]);
+  if (!detailed) {
+    a.allowanceRow = find(side, 'Monthly Spending Allowance');
+    a.afterAllowanceRow = find(side, 'Left over (Send to ' + names[0] + ')');
+    a.owedToP1Row = find(side, names[1] + ' owed to ' + names[0]);
+    require_(a.leftOverRow < a.allowanceRow && a.allowanceRow < a.afterAllowanceRow, 'LAYOUT');
+    return a;
   }
-
-  var insuranceItems = [];
-  for (var r4 = a.insStart; r4 <= a.insEnd; r4++) {
-    var nm4 = slotLabel_(vals[r4 - 1][1], forms[r4 - 1][1], vals[r4 - 1][2], forms[r4 - 1][2]);
-    if (!nm4) continue;
-    insuranceItems.push({ id: 'ins-' + p.index + '-' + r4, row: r4, name: nm4, amount: toNum_(vals[r4 - 1][2]), amountReadOnly: !!forms[r4 - 1][2] });
+  a.owedToP2Row = find(side, names[0] + ' owed to ' + names[1]);
+  a.combinedRow = find(side, 'Combined Left Over');
+  a.mortAcctRow = find(side, 'Add to Mortgage Account');
+  a.taxAcctRow = find(side, 'Add to Tax Account');
+  a.savingsRow = find(side, 'Add to Savings Account');
+  a.transferRow = find(side, 'Total Transfers');
+  require_(a.taxAcctRow === a.mortAcctRow + 1 && a.savingsRow === a.taxAcctRow + 1, 'LAYOUT');
+  require_(normStr_(grid[0][4]) === 'account' && normStr_(grid[0][5]) === 'charge date', 'LAYOUT');
+  var prev = a.catTotal;
+  a.links = {};
+  function section(prefix, header, label, target, summary) {
+    var start = find(1, header, prev + 1) + 1;
+    var end = find(1, label, start) - 1;
+    require_(end >= start, 'LAYOUT');
+    if (prefix !== 'ins') require_(normStr_(grid[start - 2][3]) === 'charge date', 'LAYOUT');
+    if (prefix === 'sub') require_(normStr_(grid[start - 2][2]) === 'account', 'LAYOUT');
+    a[prefix + 'Start'] = start;
+    a[prefix + 'End'] = end;
+    var row = find(1, summary || label, a.mStart, a.mEnd);
+    a.links[row] = { target: target, ref: (summary ? '=C' : '=B') + (end + 1) };
+    prev = end + 1;
+    return row;
   }
+  a.insTotalMonthlyRow = section('ins', 'Insurance Breakdown (Monthly)', 'Total Insurance', 'insurance');
+  a.subRow = section('sub', 'Monthly Subscriptions Breakdown', 'Total Monthly Subscriptions', 'monthlySubscriptions');
+  section('ys', 'Yearly Subscriptions', 'Total Yearly Subscriptions', 'yearlySubscriptions', 'Yearly Subscriptions (Monthly Eq.)');
+  section('yb', 'Yearly Bills', 'Total Yearly Bills', 'yearlyBills', 'Yearly Bills (Monthly Eq.)');
+  return a;
+}
 
-  var expenses = [];
-  for (var r5 = a.mStart; r5 <= a.mEnd; r5++) {
-    var nm5 = slotLabel_(vals[r5 - 1][1], forms[r5 - 1][1], vals[r5 - 1][2], forms[r5 - 1][2]);
-    if (!nm5) continue;
-    require_(!forms[r5 - 1][3] && typeof vals[r5 - 1][3] === 'string' &&
-      vals[r5 - 1][3] && vals[r5 - 1][3].trim() === vals[r5 - 1][3], 'LAYOUT');
-    require_(!forms[r5 - 1][5], 'LAYOUT');
-    var formula5 = forms[r5 - 1][2] || '';
-    var linkInfo = detectLinkedTarget_(formula5, a, p.index, r5);
-    var acctRaw = vals[r5 - 1][5];
-    require_(acctRaw === 'Tax' || acctRaw === 'Mortgage', 'LAYOUT');
-    var account = acctRaw;
-    expenses.push({
-      id: 'exp-' + p.index + '-' + r5,
-      row: r5,
-      name: nm5,
-      amount: toNum_(vals[r5 - 1][2]),
-      formula: formula5 || null,
-      weeklyAmount: parseWeeklyFormula_(formula5),
-      category: vals[r5 - 1][3],
-      account: account,
-      amountReadOnly: !!linkInfo.amountReadOnly,
-      linked: linkInfo.linked,
-      linkedTarget: linkInfo.linkedTarget
-    });
+function currentSharedInputs_(sh) {
+  var cells = {}, values = {};
+  function input(field, row, col, label) {
+    var cell = sh.getRange(row, col);
+    require_(normStr_(sh.getRange(row, 8).getValue()) === label && !cell.getFormula(), 'LAYOUT');
+    var value = toNum_(cell.getValue());
+    require_(value >= 0 && Math.abs(value * 100 - Math.round(value * 100)) < 0.00002, 'LAYOUT');
+    cells[field] = [row, col];
+    values[field] = value;
   }
+  input('firstLoan', 3, 9, 'first loan');
+  input('secondLoan', 4, 9, 'second loan');
+  input('extraMortgage', 5, 9, 'extra mortgage');
+  input('propertyTaxesMonthly', 11, 10, 'property taxes');
+  input('homeInsuranceAnnual', 12, 9, 'home insurance');
+  input('trashWater', 17, 9, 'trash, water, sewer');
+  input('smud', 18, 9, 'smud');
+  input('pge', 19, 9, 'pge');
+  input('p3Smud', 18, 10, 'smud');
+  input('p3Pge', 19, 10, 'pge');
+  var base = canonicalFormula_(sh.getRange(5, 2).getFormula()).match(/^=(\d+(?:\.\d{1,2})?)\+\(I5\/3\)$/);
+  require_(base && Number.isFinite(sh.getRange(5, 2).getValue()), 'LAYOUT');
+  values.p3MortgageBase = toNum_(Number(base[1]));
+  require_(blankSlot_(readSlot_(sh, 6, [9])) && blankSlot_(readSlot_(sh, 20, [9, 10])), 'LAYOUT');
+  return { cells: cells, values: values };
+}
 
-  var categories = [];
-  if (a.catStart > 0 && a.catEnd >= a.catStart) {
-    for (var rc = a.catStart; rc <= a.catEnd; rc++) {
-      var catName = String(vals[rc - 1][0] || '').trim();
-      if (catName) {
-        require_(!forms[rc - 1][0] && catName === vals[rc - 1][0], 'LAYOUT');
-        categories.push(catName);
+function validateMonthlyFormulas_(ctx, verify, sumRange) {
+  var people = ctx.people, shared = ctx.sharedSheet;
+  function ref(index, col, row) {
+    return "'" + people[index].sheet.getName().replace(/'/g, "''") + "'!" + col + row;
+  }
+  function check(row, col, formula) { verify(shared, row, col, '=' + formula); }
+  check(7, 9, 'CEILING(SUM(I3:I6),1)');
+  check(12, 10, 'I12/12');
+  check(17, 10, 'ROUND(I17/3,0)');
+  check(21, 9, 'SUM(I17:I20)');
+  check(21, 10, 'SUM(J17:J20)');
+  [3, 4, 5].forEach(function (r) {
+    if (r < 5) check(r, 2, '(I7-B5)/2');
+    check(r, 3, 'J11/3');
+    check(r, 4, r === 5 ? 'J21' : 'ROUND(I21/3,0)');
+  });
+  check(4, 5, 'E10');
+  check(5, 5, 'E12');
+  check(3, 6, 'B3+C3+D3');
+  check(4, 6, 'CEILING(SUM(B4,C4,D4,E4),1)');
+  check(5, 6, 'CEILING(SUM(B5:E5),1)');
+  check(10, 5, 'B10-B12');
+  check(11, 5, 'B11-B14');
+  check(12, 5, 'B15-B13');
+  check(15, 5, 'E10+E12');
+  check(16, 5, '-E10-E11');
+  check(17, 5, 'E11-E12');
+  check(18, 5, 'SUM(E15:E17)');
+  people.forEach(function (p, index) {
+    var a = p.anchors, sh = p.sheet;
+    var col = [9, 7, 5][index], letter = columnName_(col);
+    var end = a.mEnd;
+    verify(sh, a.totExpRow, 2, sumRange('B', 2, end));
+    function owed(row, target, sharedRow, suffix) {
+      var name = people[target].name;
+      require_(!/[*?~"]/.test(name), 'LAYOUT');
+      verify(sh, row, col, '=SUMIF(A2:A' + end + ',"*' + name + '*",B2:B' + end + ')' + (suffix || ''));
+      check(sharedRow, 2, ref(index, letter, row));
+    }
+    if (index === 2) {
+      owed(a.owedToP2Row, 1, 14);
+      owed(a.owedToP1Row, 0, 15);
+      return;
+    }
+    verify(sh, a.incTotal, col, sumRange(letter, a.incStart, a.incEnd));
+    verify(sh, a.leftOverRow, col, '=' + letter + a.incTotal + '-B' + a.totExpRow);
+    for (var r = a.catStart; r <= a.catEnd; r++) {
+      verify(sh, r, 2, '=SUMIF(C2:C' + end + ',A' + r + ',B2:B' + end + ')');
+    }
+    verify(sh, a.catTotal, 2, sumRange('B', a.catStart, a.catEnd));
+    if (index === 1) {
+      owed(a.owedToP1Row, 0, 10);
+      owed(a.owedToP3Row, 2, 11);
+      verify(sh, a.afterAllowanceRow, 7, '=ROUNDUP(G' + a.leftOverRow + '-G' + a.allowanceRow + ')');
+      return;
+    }
+    owed(a.owedToP2Row, 1, 12);
+    owed(a.owedToP3Row, 2, 13, '+B' + a.insTotalMonthlyRow);
+    verify(sh, a.combinedRow, 9, '=I' + a.leftOverRow + '+' + ref(1, 'G', people[1].anchors.afterAllowanceRow));
+    Object.keys(a.links).forEach(function (row) { verify(sh, Number(row), 2, a.links[row].ref); });
+    ['ins', 'sub', 'ys', 'yb'].forEach(function (key) {
+      var start = a[key + 'Start'], last = a[key + 'End'];
+      verify(sh, last + 1, 2, sumRange('B', start, last));
+      if (key === 'ys' || key === 'yb') {
+        for (var row = start; row <= last + 1; row++) verify(sh, row, 3, '=B' + row + '/12');
       }
+    });
+    // The transfer SUMIFs may cover fewer rows than the subscription total.
+    // Require the same contiguous range on all accounts and expose any omissions.
+    var range = canonicalFormula_(sh.getRange(a.mortAcctRow, 9).getFormula()).match(/SUMIF\(C\d+:C(\d+),/);
+    require_(range && rowIn_(Number(range[1]), a.subStart, a.subEnd), 'LAYOUT');
+    a.transferEnd = Number(range[1]);
+    ['Mortgage', 'Tax', 'Savings'].forEach(function (account, i) {
+      var offset = ["-'Shared Expenses'!I19", "+'Shared Expenses'!I19", ''][i];
+      verify(sh, a.mortAcctRow + i, 9, '=ROUNDUP(ROUND(SUMIF(C' + a.subStart + ':C' + a.transferEnd +
+        ',"' + account + '",B' + a.subStart + ':B' + a.transferEnd + ')+SUMIF(E2:E' + end +
+        ',"' + account + '",B2:B' + end + ')' + offset + ',2),0)');
+    });
+    verify(sh, a.transferRow, 9, sumRange('I', a.mortAcctRow, a.savingsRow));
+  });
+}
+
+function validAccount_(value, monthlyFirst) {
+  return value === 'Tax' || value === 'Mortgage' || (monthlyFirst && value === 'Savings');
+}
+
+function readPerson_(p) {
+  var sh = p.sheet, a = p.anchors;
+  var detailed = p.layout === 'detailed', compact = p.layout === 'compact';
+  var first = detailed && !a.monthlyFirst ? 2 : 1;
+  var person = {
+    index: p.index, name: p.name, layout: p.layout, incomeItems: [], monthlySpendingAllowance: null,
+    yearlySubscriptions: [], yearlyBills: [], insuranceItems: [], monthlySubscriptions: [], expenses: [], categories: []
+  };
+  function items(key, start, end, col, extra) {
+    var list = [];
+    for (var r = start; r <= end; r++) {
+      var label = sh.getRange(r, col), amount = sh.getRange(r, col + 1);
+      var formula = amount.getFormula();
+      var raw = label.getValue();
+      if (a.monthlyFirst && typeof raw === 'string' && raw.trim()) raw = raw.trim();
+      var name = slotLabel_(raw, label.getFormula(), amount.getValue(), formula);
+      if (!name) continue;
+      var item = { id: key + '-' + p.index + '-' + r, row: r, name: name,
+        amount: toNum_(amount.getValue()), amountReadOnly: !!formula };
+      if (extra) extra(item, r, formula);
+      list.push(item);
+    }
+    return list;
+  }
+  function text(row, col) {
+    var cell = sh.getRange(row, col), value = cell.getValue();
+    require_(!cell.getFormula() && typeof value === 'string' && value === value.trim(), 'LAYOUT');
+    return value;
+  }
+  function date(item, row, col) {
+    var value = sh.getRange(row, col).getDisplayValue();
+    if (value) item.chargeDate = value;
+  }
+  if (!compact) {
+    person.incomeItems = items('inc', a.incStart, a.incEnd, detailed ? (a.monthlyFirst ? 8 : 7) : 6);
+    for (var r = a.catStart; r <= a.catEnd; r++) {
+      var category = text(r, 1);
+      if (category) person.categories.push(category);
+    }
+    if (!detailed) {
+      var allowance = sh.getRange(a.allowanceRow, 7);
+      person.monthlySpendingAllowance = toNum_(allowance.getValue());
+      require_(person.monthlySpendingAllowance >= 0 && !allowance.getFormula(), 'LAYOUT');
     }
   }
-
-  return {
-    index: p.index,
-    name: p.name,
-    layout: 'detailed',
-    incomeItems: incomeItems,
-    monthlySpendingAllowance: null,
-    yearlySubscriptions: yearlySubscriptions,
-    yearlyBills: yearlyBills,
-    insuranceItems: insuranceItems,
-    expenses: expenses,
-    categories: categories
-  };
-}
-
-function readAllowancePerson_(p) {
-  var sh = p.sheet;
-  var a = p.anchors;
-  var maxR = sh.getLastRow();
-  var vals = sh.getRange(1, 1, maxR, 10).getValues();
-  var forms = sh.getRange(1, 1, maxR, 10).getFormulas();
-
-  var incomeItems = [];
-  for (var r = a.incStart; r <= a.incEnd; r++) {
-    var nm = slotLabel_(vals[r - 1][5], forms[r - 1][5], vals[r - 1][6], forms[r - 1][6]);
-    if (!nm) continue;
-    incomeItems.push({ id: 'inc-' + p.index + '-' + r, row: r, name: nm, amount: toNum_(vals[r - 1][6]), amountReadOnly: !!forms[r - 1][6] });
-  }
-
-  var allowance = toNum_(vals[a.allowanceRow - 1][6]);
-  require_(allowance >= 0 && !forms[a.allowanceRow - 1][6], 'LAYOUT');
-
-  var expenses = [];
-  for (var r2 = a.mStart; r2 <= a.mEnd; r2++) {
-    var nm2 = slotLabel_(vals[r2 - 1][0], forms[r2 - 1][0], vals[r2 - 1][1], forms[r2 - 1][1]);
-    if (!nm2) continue;
-    require_(!forms[r2 - 1][2] && typeof vals[r2 - 1][2] === 'string' &&
-      vals[r2 - 1][2] && vals[r2 - 1][2].trim() === vals[r2 - 1][2], 'LAYOUT');
-    var formula2 = forms[r2 - 1][1] || '';
-    var linkInfo = detectLinkedTarget_(formula2, null, p.index, r2);
-    expenses.push({
-      id: 'exp-' + p.index + '-' + r2,
-      row: r2,
-      name: nm2,
-      amount: toNum_(vals[r2 - 1][1]),
-      formula: formula2 || null,
-      weeklyAmount: parseWeeklyFormula_(formula2),
-      category: vals[r2 - 1][2],
-      account: null,
-      amountReadOnly: !!linkInfo.amountReadOnly,
-      linked: linkInfo.linked,
-      linkedTarget: linkInfo.linkedTarget
-    });
-  }
-
-  var categories = [];
-  if (a.catStart > 0 && a.catEnd >= a.catStart) {
-    for (var rc = a.catStart; rc <= a.catEnd; rc++) {
-      var catName = String(vals[rc - 1][0] || '').trim();
-      if (catName) {
-        require_(!forms[rc - 1][0] && catName === vals[rc - 1][0], 'LAYOUT');
-        categories.push(catName);
-      }
+  if (detailed) {
+    function annual(item, row) { if (a.monthlyFirst) date(item, row, 4); }
+    person.yearlySubscriptions = items('ys', a.ysStart || a.ysHeader + 1, a.ysEnd, first, annual);
+    person.yearlyBills = items('yb', a.ybStart || a.ybHeader + 1, a.ybEnd, first, annual);
+    person.insuranceItems = items('ins', a.insStart, a.insEnd, first);
+    if (a.monthlyFirst) {
+      person.monthlySubscriptions = items('sub', a.subStart, a.subEnd, 1, function (item, row) {
+        item.account = text(row, 3);
+        require_(validAccount_(item.account, true), 'LAYOUT');
+        item.excludedFromTransfers = row > a.transferEnd;
+        date(item, row, 4);
+      });
     }
   }
-
-  return {
-    index: p.index,
-    name: p.name,
-    layout: 'allowance',
-    incomeItems: incomeItems,
-    monthlySpendingAllowance: allowance,
-    yearlySubscriptions: [],
-    yearlyBills: [],
-    insuranceItems: [],
-    expenses: expenses,
-    categories: categories
-  };
-}
-
-function readCompactPerson_(p) {
-  var sh = p.sheet;
-  var a = p.anchors;
-  var maxR = sh.getLastRow();
-  var vals = sh.getRange(1, 1, maxR, 5).getValues();
-  var forms = sh.getRange(1, 1, maxR, 5).getFormulas();
-
-  var expenses = [];
-  for (var r = a.mStart; r <= a.mEnd; r++) {
-    var nm = slotLabel_(vals[r - 1][0], forms[r - 1][0], vals[r - 1][1], forms[r - 1][1]);
-    if (!nm) continue;
-    var formula = forms[r - 1][1] || '';
-    var linkInfo = detectLinkedTarget_(formula, null, p.index, r);
-    expenses.push({
-      id: 'exp-' + p.index + '-' + r,
-      row: r,
-      name: nm,
-      amount: toNum_(vals[r - 1][1]),
-      formula: formula || null,
-      weeklyAmount: parseWeeklyFormula_(formula),
-      category: null,
-      account: null,
-      amountReadOnly: !!linkInfo.amountReadOnly,
-      linked: linkInfo.linked,
-      linkedTarget: linkInfo.linkedTarget
-    });
+  person.expenses = items('exp', a.mStart, a.mEnd, first, function (item, row, formula) {
+    var link = detectLinkedTarget_(formula, a, p.index, row);
+    item.formula = formula || null;
+    item.weeklyAmount = parseWeeklyFormula_(formula);
+    item.linked = link.linked;
+    item.linkedTarget = link.linkedTarget;
+    item.amountReadOnly = !!link.amountReadOnly;
+    item.category = compact ? null : text(row, first + 2);
+    item.account = null;
+    if (detailed) {
+      var account = text(row, first + 4);
+      if (row === a.subRow) require_(account === 'Split (See Below)', 'LAYOUT');
+      else {
+        require_(validAccount_(account, a.monthlyFirst), 'LAYOUT');
+        item.account = account;
+      }
+      if (a.monthlyFirst) date(item, row, 6);
+    }
+  });
+  if (a.monthlyFirst) {
+    // Only offer empty slots covered by the workbook's formulas.
+    function count(start, end, cols) {
+      var n = 0;
+      for (var r = start; r <= end; r++) if (blankSlot_(readSlot_(sh, r, cols))) n++;
+      return n;
+    }
+    person.openSlots = { expenses: count(a.mStart, a.mEnd, detailed ? [1,2,3,5,6] : compact ? [1,2] : [1,2,3]) };
+    if (!compact) person.openSlots.categories = count(a.catStart, a.catEnd, [1]);
+    if (detailed) {
+      person.openSlots.insurance = count(a.insStart, a.insEnd, [1,2]);
+      person.openSlots.monthlySubscriptions = count(a.subStart, a.transferEnd, [1,2,3,4]);
+      person.openSlots.yearlySubscriptions = count(a.ysStart, a.ysEnd, [1,2,4]);
+      person.openSlots.yearlyBills = count(a.ybStart, a.ybEnd, [1,2,4]);
+    }
   }
-
-  return {
-    index: p.index,
-    name: p.name,
-    layout: 'compact',
-    incomeItems: [],
-    monthlySpendingAllowance: null,
-    yearlySubscriptions: [],
-    yearlyBills: [],
-    insuranceItems: [],
-    expenses: expenses,
-    categories: []
-  };
+  return person;
 }
-
 
 function sharedInputs_(ss, ctx) {
+  if (ctx.monthlyFirst) return currentSharedInputs_(ctx.sharedSheet);
   var cells = {};
   var values = {};
   var used = Object.create(null);
@@ -597,7 +694,7 @@ function cellContents_(entry) {
   }
   else if ('boolValue' in effective) value = effective.boolValue;
   // A populated cell without its own entered value may belong to an array formula.
-  return [value, entered.formulaValue || (!entry.userEnteredValue && value !== '' ? '#SPILL' : '')];
+  return [value, entered.formulaValue || (!entry.userEnteredValue && value !== '' ? '#SPILL' : ''), entry.formattedValue || String(value)];
 }
 
 function snapshotSheet_(sheet) {
@@ -640,10 +737,12 @@ function snapshotSheet_(sheet) {
       getNumRows: function () { return height; }, getNumColumns: function () { return width; },
       getA1Notation: function () { return columnName_(col) + row; },
       getSheet: function () { return api; },
+      getDisplayValue: function () { return content(0, 0)[2] || ''; },
       getValue: function () { return content(0, 0)[0]; },
       getValues: function () { return matrix(0); },
       getFormula: function () { return content(0, 0)[1]; },
-      getFormulas: function () { return matrix(1); }
+      getFormulas: function () { return matrix(1); },
+      getDisplayValues: function () { return matrix(2); }
     };
   }
 
@@ -671,7 +770,7 @@ function readWorkbookGrid_(id) {
   var response = Sheets.Spreadsheets.get(id, {
     ranges: titles.map(function (title) { return "'" + title.replace(/'/g, "''") + "'"; }),
     fields: 'properties(title),namedRanges(name,range),developerMetadata(metadataId,metadataKey,metadataValue),' +
-      'sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,effectiveFormat(numberFormat(type)))))'
+      'sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,formattedValue,effectiveFormat(numberFormat(type)))))'
       + ')'
   });
   var sheets = (response.sheets || []).filter(function (entry) {
@@ -708,7 +807,7 @@ function loadWorkbook_(id) {
   validateBudgetFormulas_(ctx);
   var snapshot = [ctx.sharedSheet].concat(ctx.people.map(function (p) { return p.sheet; })).map(function (sh) {
     var range = sh.getDataRange();
-    return [sh.getSheetId(), sh.getName(), range.getValues(), range.getFormulas()];
+    return [sh.getSheetId(), sh.getName(), range.getValues(), range.getFormulas(), range.getDisplayValues()];
   });
   return { ss: ss, ctx: ctx, inputs: inputs, marker: marker,
     revision: digest_([id, marker && marker.metadataValue, inputs.cells, snapshot]) };
@@ -721,11 +820,8 @@ function budgetSnapshot_(book) {
     updatedAt: new Date().toISOString(),
     revision: book.revision,
     sharedBills: book.inputs.values,
-    people: ctx.people.map(function (p) {
-      if (p.layout === 'detailed') return readDetailedPerson_(p);
-      if (p.layout === 'allowance') return readAllowancePerson_(p);
-      return readCompactPerson_(p);
-    })
+    monthlyFirst: ctx.monthlyFirst,
+    people: ctx.people.map(readPerson_)
   };
   data.people.forEach(function (person) {
     var categoryKeys = Object.create(null);
@@ -734,6 +830,11 @@ function budgetSnapshot_(book) {
       require_(!categoryKeys[key] && !/[*?~]/.test(name), 'LAYOUT');
       categoryKeys[key] = name;
     });
+    if (ctx.monthlyFirst) {
+      ['mortgage', 'taxes', 'utilities'].forEach(function (target) {
+        require_(person.expenses.filter(function (e) { return e.linkedTarget === target; }).length === 1, 'LAYOUT');
+      });
+    }
     person.expenses.forEach(function (item) {
       if (person.layout !== 'compact') {
         require_(typeof item.category === 'string' && categoryKeys[item.category.toLowerCase()], 'LAYOUT');
@@ -741,7 +842,7 @@ function budgetSnapshot_(book) {
       }
       if (item.linkedTarget === 'insurance') {
         require_(normStr_(item.name) === 'total insurance', 'LAYOUT');
-      } else {
+      } else if (item.linkedTarget !== 'monthlySubscriptions') {
         try { settleLabel_(item.name, data.people, person.index); } catch (_) { fail_('LAYOUT'); }
       }
     });
@@ -940,6 +1041,19 @@ function planMutations_(book, ops) {
     return row;
   }
 
+  // A new label cannot shadow a heading that discovery needs on the next read.
+  function checkLabel(p, col, name) {
+    if (!ctx.monthlyFirst) return name;
+    var reserved = col === 1 ? ['yearly bills (monthly eq.)', 'yearly subscriptions (monthly eq.)'] :
+      ['left over', 'combined left over', 'add to savings account', 'total transfers', 'income minus expenses',
+        'left over (send to ' + normStr_(ctx.people[0].name) + ')'];
+    if (col !== 1) ctx.people.forEach(function (other) {
+      reserved.push(normStr_(p.name + ' owed to ' + other.name));
+    });
+    require_(reserved.indexOf(normStr_(name)) < 0, 'INVALID_LABEL');
+    return name;
+  }
+
   function setLiteralAmount(sh, row, col, amount) {
     require_(!sh.getRange(row, col).getFormula(), 'PROTECTED_FORMULA');
     cell(sh, row, col, money_(amount));
@@ -982,9 +1096,9 @@ function planMutations_(book, ops) {
     var detailed = p.layout === 'detailed', compact = p.layout === 'compact';
     var row, nameCol, amountCol, cols;
     if (op.type === 'updateIncome' && !compact) {
-      nameCol = detailed ? 7 : 6;
+      nameCol = detailed ? (a.monthlyFirst ? 8 : 7) : 6;
       row = target(sh, a.incStart, a.incEnd, [nameCol], false, op.row);
-      if (op.name !== undefined) cell(sh, row, nameCol, plainText_(op.name, false));
+      if (op.name !== undefined) cell(sh, row, nameCol, checkLabel(p, nameCol, plainText_(op.name, false)));
       if (op.amount !== undefined) setLiteralAmount(sh, row, nameCol + 1, op.amount);
     } else if (op.type === 'updateAllowance' && p.layout === 'allowance') {
       require_(op.amount >= 0, 'INVALID_AMOUNT');
@@ -992,9 +1106,9 @@ function planMutations_(book, ops) {
     } else if (['updateExpense', 'addExpense', 'deleteExpense'].indexOf(op.type) >= 0) {
       var add = op.type === 'addExpense', remove = op.type === 'deleteExpense';
       require_((detailed || op.account == null) && (!compact || op.category == null), 'INVALID_TARGET');
-      nameCol = detailed ? 2 : 1;
+      nameCol = detailed && !a.monthlyFirst ? 2 : 1;
       amountCol = nameCol + 1;
-      cols = detailed ? [2, 3, 4, 6] : compact ? [1, 2] : [1, 2, 3];
+      cols = detailed ? (a.monthlyFirst ? [1, 2, 3, 5, 6] : [2, 3, 4, 6]) : compact ? [1, 2] : [1, 2, 3];
       row = target(sh, a.mStart, a.mEnd, cols, add, op.row);
       var f = sh.getRange(row, amountCol).getFormula();
       var linked = detectLinkedTarget_(f, a, p.index, row);
@@ -1005,7 +1119,7 @@ function planMutations_(book, ops) {
         cols.forEach(function (col) { cell(sh, row, col); });
         return;
       }
-      if (add || op.name !== undefined) cell(sh, row, nameCol, settleLabel_(op.name, ctx.people, p.index));
+      if (add || op.name !== undefined) cell(sh, row, nameCol, checkLabel(p, nameCol, settleLabel_(op.name, ctx.people, p.index)));
       if (add || op.amount !== undefined || op.weeklyAmount !== undefined) {
         require_(!linked.amountReadOnly, 'PROTECTED_FORMULA');
         if (op.weeklyAmount != null) {
@@ -1023,23 +1137,36 @@ function planMutations_(book, ops) {
         cell(sh, row, amountCol + 1, category(p, op.category));
       }
       if (detailed && (add || op.account !== undefined)) {
-        require_(op.account === 'Tax' || op.account === 'Mortgage', 'INVALID_TARGET');
-        require_(!sh.getRange(row, 6).getFormula(), 'PROTECTED_FORMULA');
-        cell(sh, row, 6, op.account);
+        require_(validAccount_(op.account, a.monthlyFirst), 'INVALID_TARGET');
+        require_(!sh.getRange(row, nameCol + 4).getFormula(), 'PROTECTED_FORMULA');
+        cell(sh, row, nameCol + 4, op.account);
       }
     } else if (detailed && ['updateSubItem', 'addSubItem', 'deleteSubItem'].indexOf(op.type) >= 0) {
-      var ranges = { yearlySubscriptions: [a.ysHeader + 1, a.ysEnd], yearlyBills: [a.ybHeader + 1, a.ybEnd], insurance: [a.insStart, a.insEnd] };
-      require_(Object.prototype.hasOwnProperty.call(ranges, op.section), 'INVALID_TARGET');
-      var range = ranges[op.section];
+      var ranges = {
+        yearlySubscriptions: [a.ysStart || a.ysHeader + 1, a.ysEnd],
+        yearlyBills: [a.ybStart || a.ybHeader + 1, a.ybEnd],
+        insurance: [a.insStart, a.insEnd]
+      };
       var isAdd = op.type === 'addSubItem';
-      row = target(sh, range[0], range[1], [2, 3], isAdd, op.row);
+      if (a.monthlyFirst) ranges.monthlySubscriptions = [a.subStart, isAdd ? a.transferEnd : a.subEnd];
+      var subscription = op.section === 'monthlySubscriptions';
+      require_(Object.prototype.hasOwnProperty.call(ranges, op.section) && (subscription || op.account === undefined), 'INVALID_TARGET');
+      var range = ranges[op.section];
+      nameCol = a.monthlyFirst ? 1 : 2;
+      amountCol = nameCol + 1;
+      cols = !a.monthlyFirst ? [2, 3] : subscription ? [1, 2, 3, 4] : op.section === 'insurance' ? [1, 2] : [1, 2, 4];
+      row = target(sh, range[0], range[1], cols, isAdd, op.row);
       if (op.type === 'deleteSubItem') {
-        require_(!sh.getRange(row, 3).getFormula(), 'PROTECTED_FORMULA');
-        cell(sh, row, 2);
-        cell(sh, row, 3);
+        require_(readSlot_(sh, row, cols).every(function (c) { return !c.formula; }), 'PROTECTED_FORMULA');
+        cols.forEach(function (col) { cell(sh, row, col); });
       } else {
-        if (isAdd || op.name !== undefined) cell(sh, row, 2, plainText_(op.name, false));
-        if (isAdd || op.amount !== undefined) setLiteralAmount(sh, row, 3, op.amount);
+        if (isAdd || op.name !== undefined) cell(sh, row, nameCol, checkLabel(p, nameCol, plainText_(op.name, false)));
+        if (isAdd || op.amount !== undefined) setLiteralAmount(sh, row, amountCol, op.amount);
+        if (subscription && (isAdd || op.account !== undefined)) {
+          require_(validAccount_(op.account, true), 'INVALID_TARGET');
+          require_(!sh.getRange(row, 3).getFormula(), 'PROTECTED_FORMULA');
+          cell(sh, row, 3, op.account);
+        }
       }
     } else {
       fail_('INVALID_TARGET');
@@ -1062,6 +1189,7 @@ function validateBudgetFormulas_(ctx) {
   function sumRange(c, start, end) {
     return '=SUM(' + c + start + ':' + c + end + ')';
   }
+  if (ctx.monthlyFirst) return validateMonthlyFormulas_(ctx, verify, sumRange);
   var shared = ctx.sharedSheet;
   var mortgage = 'ROUNDUP(ROUND(SUM(SBC_firstLoan,SBC_secondLoan,SBC_extraMortgage),2),0)';
   verify(shared, 3, 2, '=INT((' + mortgage + '*100-ROUND(B5*100,0))/2)/100');

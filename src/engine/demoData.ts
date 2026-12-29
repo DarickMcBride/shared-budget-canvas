@@ -4,8 +4,9 @@ import type { BudgetDocument } from './types';
  * 100% synthetic placeholder household ("Alex", "Morgan", "Taylor") for
  * Demo Mode and automated tests. Contains ZERO real personal data.
  */
-export function createDemoBudget(): BudgetDocument {
+export function createPreparedDemoBudget(): BudgetDocument {
   return {
+    monthlyFirst: false,
     title: 'Shared Budget (Demo)',
     updatedAt: new Date().toISOString(),
     sharedBills: {
@@ -31,6 +32,7 @@ export function createDemoBudget(): BudgetDocument {
           { id: 'inc-0-3', row: 3, name: 'Patio Loan Reimb.', amount: 220 },
         ],
         monthlySpendingAllowance: null,
+        monthlySubscriptions: [],
         yearlySubscriptions: [
           { id: 'ys-0-3', row: 3, name: 'Warehouse Club', amount: 65 },
           { id: 'ys-0-4', row: 4, name: 'Cloud Storage', amount: 99 },
@@ -139,6 +141,7 @@ export function createDemoBudget(): BudgetDocument {
         layout: 'allowance',
         incomeItems: [{ id: 'inc-1-2', row: 2, name: 'Paycheck', amount: 4100 }],
         monthlySpendingAllowance: 450,
+        monthlySubscriptions: [],
         yearlySubscriptions: [],
         yearlyBills: [],
         insuranceItems: [],
@@ -215,6 +218,7 @@ export function createDemoBudget(): BudgetDocument {
         layout: 'compact',
         incomeItems: [],
         monthlySpendingAllowance: null,
+        monthlySubscriptions: [],
         yearlySubscriptions: [],
         yearlyBills: [],
         insuranceItems: [],
@@ -259,4 +263,30 @@ export function createDemoBudget(): BudgetDocument {
       },
     ],
   };
+}
+
+// The interactive demo follows the current monthly-first workbook.
+export function createDemoBudget(): BudgetDocument {
+  const doc = createPreparedDemoBudget();
+  doc.monthlyFirst = true;
+  const [detailed, , compact] = doc.people;
+  detailed.monthlySubscriptions = [
+    { id: 'sub-1', row: 40, name: 'AI Assistant', amount: 20, account: 'Savings', chargeDate: '17th' },
+    { id: 'sub-2', row: 41, name: 'Streaming Bundle', amount: 18, account: 'Tax', chargeDate: '26th' },
+  ];
+  detailed.expenses = detailed.expenses.filter((item) => item.category !== 'Subscriptions');
+  const summary = { weeklyAmount: null, linked: true, category: 'Subscriptions', account: null };
+  detailed.expenses.push(
+    { ...summary, id: 'exp-sub', row: 33, name: 'Total Monthly Subscriptions',
+      amount: 38, formula: '=B42', linkedTarget: 'monthlySubscriptions' },
+    { ...summary, id: 'exp-ys', row: 43, name: 'Yearly Subscriptions (Monthly Eq.)',
+      amount: 368 / 12, formula: '=C7', linkedTarget: 'yearlySubscriptions', account: 'Savings' },
+    { ...summary, id: 'exp-yb', row: 44, name: 'Yearly Bills (Monthly Eq.)', category: 'Bills & Services',
+      amount: 2150 / 12, formula: '=C15', linkedTarget: 'yearlyBills', account: 'Savings' },
+  );
+  compact.expenses.push({
+    id: 'exp-half', row: 9, name: 'Home Insurance (Pay Alex)', amount: 80, category: null,
+    formula: "='Shared Expenses'!J12/2", weeklyAmount: null, account: null, linked: true, linkedTarget: 'homeInsuranceHalf',
+  });
+  return doc;
 }

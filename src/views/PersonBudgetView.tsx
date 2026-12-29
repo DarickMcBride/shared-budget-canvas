@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -28,11 +28,24 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [openSection, setOpenSection] = useState<SubSectionType | null>('insurance');
 
+  const [scrollTo, setScrollTo] = useState<SubSectionType | null>(null);
+  useEffect(() => {
+    if (scrollTo) {
+      document.getElementById(scrollTo)?.scrollIntoView({ block: 'nearest' });
+      setScrollTo(null);
+    }
+  }, [scrollTo]);
+
   if (!activeDoc || !activeComputed) return null;
   const rawPerson = activeDoc.people[personIndex];
   const person = activeComputed.people[personIndex];
   if (!rawPerson || !person) return null;
 
+  const excluded = rawPerson.monthlySubscriptions.filter((item) => item.excludedFromTransfers);
+  const full = (section: SubSectionType | 'expenses', items: { row: number }[]) => {
+    const count = rawPerson.openSlots?.[section];
+    return count !== undefined && count <= items.filter((item) => item.row < 0).length;
+  };
   const accent = PERSON_ACCENTS[personIndex] || PERSON_ACCENTS[0];
   const filteredExpenses = selectedCategory
     ? person.expenses.filter((e) => e.category === selectedCategory)
@@ -70,7 +83,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
     const items = section === 'insurance' ? rawPerson.insuranceItems : rawPerson[section];
     const isOpen = openSection === section;
     return (
-      <div className="surface-card rounded-3xl overflow-hidden">
+      <div id={section} className="surface-card rounded-3xl overflow-hidden">
         <button
           type="button"
           onClick={() => setOpenSection(isOpen ? null : section)}
@@ -111,7 +124,12 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                 }
                 className="w-full min-h-[42px] px-3 py-2 rounded-2xl surface-elevated hover:border-sky-500/40 flex items-center justify-between gap-2 text-xs sm:text-sm transition cursor-pointer"
               >
-                <span className="truncate text-slate-700 dark:text-slate-200">{item.name}</span>
+                <span className="min-w-0 text-left">
+                  <span className="block break-words text-slate-700 dark:text-slate-200">{item.name}</span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    {[item.account, item.chargeDate, monthlyEquiv !== null && fmtCurrency(item.amount / 12) + '/mo'].filter(Boolean).join(' · ')}
+                  </span>
+                </span>
                 <span
                   className={`font-semibold tabular-nums shrink-0 flex items-center gap-1.5 ${
                     item.amount < 0 ? 'text-emerald-500 dark:text-emerald-400' : ''
@@ -122,7 +140,9 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                 </span>
               </button>
             ))}
-            <button
+            {full(section, items) ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Section full. Add a blank row in Sheets to make room.</p>
+            ) : <button
               type="button"
               onClick={() =>
                 onOpenEditor({ kind: 'addSubItem', personIndex, section, sectionLabel: title })
@@ -130,7 +150,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
               className="w-full min-h-[40px] rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-xs font-semibold text-sky-500 dark:text-sky-400 flex items-center justify-center gap-1.5 hover:bg-sky-500/5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" /> Add {title.replace(/s$/, '')}
-            </button>
+            </button>}
           </div>
         )}
       </div>
@@ -217,7 +237,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
         {person.layout === 'detailed' && (
           <div className="surface-card rounded-3xl p-4">
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              Combined Left Over
+              Combined Left Over{activeDoc.monthlyFirst && ' After Allowance'}
             </div>
             <div className="text-xl sm:text-2xl font-bold tabular-nums text-sky-500 dark:text-sky-400 mt-1.5">
               {fmtCurrency(combinedDisplay)}
@@ -275,7 +295,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
 
       {/* Detailed Layout: Account Transfer Splits + Secondary Income Items */}
       {person.layout === 'detailed' && (
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <section className={`grid gap-3 ${activeDoc.monthlyFirst ? 'sm:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'}`}>
           <div className="surface-card rounded-3xl p-4 flex items-center justify-between">
             <div>
               <div className="text-xs text-slate-500 dark:text-slate-400">Add to Mortgage Account</div>
@@ -302,6 +322,13 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
             </span>
           </div>
 
+          {person.addToSavingsAccount !== null && (
+            <div className="surface-card rounded-3xl p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Add to Savings Account</div>
+              <div className="text-lg font-bold tabular-nums mt-0.5">{fmtCurrency(person.addToSavingsAccount)}</div>
+              <div className="text-[11px] text-slate-400">Includes annual reserves</div>
+            </div>
+          )}
           <div className="surface-card rounded-3xl p-4 flex flex-col justify-between gap-2">
             <div className="text-xs text-slate-500 dark:text-slate-400">Sub-Totals Owed</div>
             <div className="flex flex-wrap gap-2">
@@ -315,6 +342,19 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
               ))}
             </div>
           </div>
+          {activeDoc.monthlyFirst && (
+            <div className="col-span-full surface-card rounded-2xl px-4 py-3 text-xs space-y-2">
+              <div className="flex justify-between gap-2">
+                <span>Monthly transfers · rounded per account</span>
+                <strong>{fmtCurrency(person.totalTransfers ?? 0)}</strong>
+              </div>
+              {excluded.map((item) => (
+                <p key={item.id} className="text-amber-700 dark:text-amber-300">
+                  {item.name} ({fmtCurrency(item.amount)}) is in expenses but outside the sheet’s transfer formulas.
+                </p>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
@@ -341,16 +381,16 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                 {selectedCategory ? ` · ${selectedCategory}` : ''}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {filteredExpenses.length} items · tap any row to edit
+                {filteredExpenses.length} items · {full('expenses', rawPerson.expenses) ? 'Add a blank row in Sheets for new expenses' : 'Tap an item to edit'}
               </p>
             </div>
-            <button
+            {!full('expenses', rawPerson.expenses) && <button
               type="button"
               onClick={() => onOpenEditor({ kind: 'addExpense', personIndex })}
               className="min-h-[38px] px-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Add
-            </button>
+            </button>}
           </div>
 
           <div className="space-y-1.5">
@@ -363,8 +403,11 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                   type="button"
                   onClick={() => {
                     if (exp.linked) {
-                      if (exp.linkedTarget === 'insurance') {
-                        setOpenSection('insurance');
+                      const section = exp.linkedTarget;
+                      if (section === 'insurance' || section === 'monthlySubscriptions' ||
+                          section === 'yearlySubscriptions' || section === 'yearlyBills') {
+                        setOpenSection(section);
+                        setScrollTo(section);
                       } else {
                         setActiveTab('household');
                       }
@@ -382,6 +425,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {exp.chargeDate && <span className="text-[11px] text-slate-500 dark:text-slate-400">{exp.chargeDate}</span>}
                       {exp.category && (
                         <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${catStyle.pill}`}>
                           {exp.category}
@@ -449,6 +493,12 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
               'insurance',
               'Auto Insurance Breakdown',
               `${fmtCurrency(person.totalInsurance)}/mo`,
+              null
+            )}
+            {activeDoc.monthlyFirst && renderCollapsibleSubSection(
+              'monthlySubscriptions',
+              'Monthly Subscriptions',
+              `${fmtCurrency(person.monthlySubsTotal)}/mo`,
               null
             )}
             {renderCollapsibleSubSection(

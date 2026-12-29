@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import type { AccountType, ComputedExpense } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
+import { ModalSheet } from '../layout/ModalSheet';
 import { fmtCurrency, getCategoryStyle, PERSON_ACCENTS } from '../../utils/format';
 import type { EditorTarget } from '../editors/EditBottomSheet';
 
@@ -82,21 +83,16 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
     payeeFilter !== null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end md:items-start md:pt-16 justify-center bg-black/65 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full md:max-w-2xl surface-card rounded-t-3xl md:rounded-3xl p-4 sm:p-5 pb-safe max-h-[88dvh] flex flex-col gap-3 animate-sheet-up shadow-2xl"
-      >
+    <ModalSheet titleId="search-title" onClose={onClose}
+      className="sheet-panel sheet-panel-wide surface-card rounded-t-3xl md:rounded-3xl p-4 flex flex-col gap-3 shadow-2xl">
+        <h2 id="search-title" className="sr-only">Search and filter expenses</h2>
         {/* Search Input */}
         <div className="flex items-center gap-2">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              autoFocus
+              aria-label="Search expenses, categories, or payees"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search expenses, categories, payees…"
@@ -266,7 +262,6 @@ export const SearchFilterModal: React.FC<SearchFilterModalProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalSheet>
   );
 };

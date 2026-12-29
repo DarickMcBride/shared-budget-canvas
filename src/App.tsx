@@ -7,17 +7,22 @@ import { SearchFilterModal } from './components/search/SearchFilterModal';
 import { SettingsSheet } from './components/settings/SettingsSheet';
 import { BudgetProvider, useBudget } from './store/budgetStore';
 import { HouseholdView } from './views/HouseholdView';
+import type { BudgetDocument } from './engine/types';
 import { PersonBudgetView } from './views/PersonBudgetView';
 
 const BudgetCanvasApp: React.FC = () => {
-  const { config, activeDoc, activeTab } = useBudget();
-  const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+  const { config, activeDoc } = useBudget();
+  return config && activeDoc ? <ConnectedCanvas /> : <SetupScreen />;
+};
+
+const ConnectedCanvas: React.FC = () => {
+  const { activeDoc, activeTab } = useBudget();
+  const [edit, setEdit] = useState<{ target: EditorTarget; openedFrom: BudgetDocument } | null>(null);
+  function openEditor(target: EditorTarget) {
+    if (activeDoc) setEdit({ target, openedFrom: activeDoc });
+  }
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-
-  if (!config || !activeDoc) {
-    return <SetupScreen />;
-  }
 
   return (
     <>
@@ -26,21 +31,22 @@ const BudgetCanvasApp: React.FC = () => {
         onOpenSettings={() => setSettingsOpen(true)}
       >
         {activeTab === 'household' ? (
-          <HouseholdView onOpenEditor={setEditorTarget} />
+          <HouseholdView onOpenEditor={openEditor} />
         ) : (
           <PersonBudgetView
+            key={activeTab}
             personIndex={Number(activeTab)}
-            onOpenEditor={setEditorTarget}
+            onOpenEditor={openEditor}
           />
         )}
       </AppShell>
 
       <WhatIfBar />
-      <EditBottomSheet target={editorTarget} onClose={() => setEditorTarget(null)} />
+      {edit && <EditBottomSheet target={edit.target} openedFrom={edit.openedFrom} onClose={() => setEdit(null)} />}
       <SearchFilterModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        onSelectEdit={(target) => setEditorTarget(target)}
+        onSelectEdit={openEditor}
       />
       <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>

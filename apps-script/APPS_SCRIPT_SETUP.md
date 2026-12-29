@@ -1,32 +1,87 @@
-# Google Apps Script Bridge Setup (2 Minutes)
+# Google Apps Script bridge v2
 
-This bound Apps Script lets your iPhone PWA read and write directly to your live Google Sheet without any external servers or Google Cloud OAuth setup.
+Use a copy with synthetic data for the first setup. The bridge validates a fixed-slot workbook, and older workbook layouts need preparation before v2 accepts them.
 
-## 1. Paste `Code.gs`
-1. Open your **Shared Budget** Google Sheet on desktop.
-2. Click **Extensions → Apps Script**.
-3. Delete any starter code in `Code.gs`, paste the entire contents of [`apps-script/Code.gs`](./Code.gs), and click **Save** (Ctrl/Cmd + S).
+## Prepare the workbook
 
-## 2. Set Your Household PIN
-1. In the left sidebar of Apps Script, click **Project Settings** (the gear icon).
-2. Scroll down to **Script Properties** and click **Add script property**.
-3. Enter:
-   - **Property**: `HOUSEHOLD_PIN`
-   - **Value**: Choose any PIN or passcode (e.g. a 6-digit code or short passphrase).
-4. Click **Save script properties**.
+1. Name the shared tab **Shared Expenses**. In A3:A5, list three distinct names in this order: detailed, allowance, compact. Each name must have exactly one matching tab, **Name's Budget**.
+2. Create the named ranges below. Each must refer to one numeric input cell on **Shared Expenses**. The earlier addresses are convenient starting points. Put **SBC_p3MortgageBase** in its own input cell. Keep A3:D5 for names and calculated allocations.
 
-## 3. Deploy as a Web App
-1. Click **Deploy → New deployment** (top right).
-2. Click the gear next to "Select type" and choose **Web app**.
-3. Configure:
-   - **Description**: `Shared Budget Canvas Bridge`
-   - **Execute as**: **Me**
-   - **Who has access**: **Anyone** *(required so iPhone Safari can reach the endpoint without Google iframe cookie loops; all data requests require your `HOUSEHOLD_PIN`)*
-4. Click **Deploy** and approve the Google permissions prompt ("Review permissions" → choose your Google account → "Advanced" → "Go to ... (unsafe)" → "Allow").
-5. Copy the **Web app URL** (starts with `https://script.google.com/macros/s/.../exec`).
+| Inputs | Named ranges | Earlier addresses |
+| --- | --- | --- |
+| Mortgage | SBC_firstLoan, SBC_secondLoan, SBC_extraMortgage | I3, I4, I5 |
+| Person 3 fixed mortgage contribution | SBC_p3MortgageBase | New separate input |
+| Tax and insurance | SBC_propertyTaxesMonthly, SBC_homeInsuranceAnnual | J11, I12 |
+| Shared utilities | SBC_trashWater, SBC_smud, SBC_pge | I17, I18, I19 |
+| Person 3 utilities | SBC_p3Smud, SBC_p3Pge | J18, J19 |
 
-## 4. Connect Your iPhone (and Add to Home Screen)
-1. Open your deployed GitHub Pages URL in **iPhone Safari**.
-2. Paste your **Web app URL** and enter your **Household PIN**, then tap **Connect**.
-3. Tap Safari's **Share** button → **Add to Home Screen** for a full-screen native app experience.
-4. Optional: Open **Settings** inside the app and tap **Copy iPhone Setup Link** to text a 1-tap setup link to other household members (the link pre-fills the URL via a local `#setup=` hash and still asks for the PIN).
+3. Enter these allocation formulas. The app and sheet use cents for the mortgage and tax remainder. Utility shares retain the documented separate inputs for the third person.
+
+| Cell | Formula |
+| --- | --- |
+| B3 | `=INT((ROUNDUP(ROUND(SUM(SBC_firstLoan,SBC_secondLoan,SBC_extraMortgage),2),0)*100-ROUND(B5*100,0))/2)/100` |
+| B4 | `=ROUNDUP(ROUND(SUM(SBC_firstLoan,SBC_secondLoan,SBC_extraMortgage),2),0)-B3-B5` |
+| B5 | `=ROUND(SBC_p3MortgageBase+SBC_extraMortgage/3,2)` |
+| C3 | `=INT(ROUND(SBC_propertyTaxesMonthly*100,0)/3)/100` |
+| C4 | `=C3` |
+| C5 | `=SBC_propertyTaxesMonthly-C3-C4` |
+| D3 | `=ROUND(SUM(SBC_trashWater,SBC_smud,SBC_pge)/3,0)` |
+| D4 | `=D3` |
+| D5 | `=ROUND(SBC_trashWater/3,0)+SBC_p3Smud+SBC_p3Pge` |
+
+4. Prepare each budget tab. Reserve empty input slots inside each writable section. Include those slots in summary formulas. The bridge fills or clears individual input cells while keeping row positions, side columns, formats and formulas in place. If a section fills up, extend it and adjust its formulas in Sheets during maintenance, then reconnect.
+
+| Layout | Labels, inputs and required summaries |
+| --- | --- |
+| Detailed | Column A uses **Yearly Subscriptions**, **Yearly Bills**, **Insurance**, **Monthly Expenses**, then **Spending by Category**. Annual sections contain item names in B and amounts in C, ending at **Total** in B. C on each Total row is the section sum and C on the next row is the total ÷ 12. Insurance uses B/C slots between the Insurance and Monthly Expenses headings. Monthly rows use B for name, C amount, D category and F account (**Tax** or **Mortgage**). Include a **Total Insurance** monthly row with a direct C sum of all insurance slots. End the section with **Add to Mortgage Account**, **Add to Tax Account**, and **Total Expenses** in B. In C use two SUMIF totals across the full monthly section, subtracting **SBC_pge** from Mortgage and adding it to Tax. Total Expenses adds those two cells. Use **Money In**, income names, **Total Income**, and **Left Over** in G with amounts and formulas in H. Left Over subtracts Total Expenses. |
+| Allowance | Monthly rows start at 2 with names in A, amounts in B, categories in C and **Total Expenses** in A with a B column sum. **Money In**, income names, **Total Income**, **Income minus expenses**, **Monthly Spending Allowance**, **Left Over After Spending Money** go in F. Use G for income, leftover and allowance. The first leftover formula is income minus expenses. The second subtracts the allowance from the first. |
+| Compact | A1 is **Expenses**. Rows start at 2 with names in A and amounts in B. **Total Expenses** in A ends the section and B sums the full monthly amount range. |
+
+For detailed and allowance tabs, under **Spending by Category** put category labels in A and leave any spare category label slots empty. End the section with **Total** in A. Fill each category amount slot in B with a formula like `=IF(A25="","",SUMIF(D15:D19,A25,C15:C19))`. On allowance tabs the criteria column is C and amounts are in B. Adapt row numbers to your tab. Keep unrelated content outside the described input slots.
+
+The bridge checks these formula shapes and their results. Use English function names, comma separators and cell references covering the full section. The following example includes empty slots. Change row references to match your tab.
+
+| Layout and example cell | Formula |
+| --- | --- |
+| Detailed C4, C5 | `=SUM(C2:C3)` and `=C4/12` |
+| Detailed C9, C10 | `=SUM(C7:C8)` and `=C9/12` |
+| Detailed C16, Total Insurance | `=SUM(C12:C13)` |
+| Detailed C20, Mortgage | `=SUMIF(F15:F19,"Mortgage",C15:C19)-SBC_pge` |
+| Detailed C21, Tax | `=SUMIF(F15:F19,"Tax",C15:C19)+SBC_pge` |
+| Detailed C22, Total Expenses | `=C20+C21` |
+| Detailed H3, H4 | `=SUM(H2:H2)` and `=H3-C22` |
+| Allowance B7, Total Expenses | `=SUM(B2:B6)` |
+| Allowance G3, G4, G6 | `=SUM(G2:G2)`, `=G3-B7`, and `=G4-G5` |
+| Compact B5, Total Expenses | `=SUM(B2:B4)` |
+
+Leave both the label and amount empty for an available slot. Assign each populated detailed or allowance expense a category with a matching category row. Category names must be unique and omit the wildcard characters `*`, `?` and `~`.
+
+Use direct links like `='Shared Expenses'!B3` in monthly expense amounts to reflect the matching mortgage, tax or utility allocation. The app accepts the signed weekly formula form `=-12.5*52/12`. Other expense formulas keep their evaluated amount and are protected from amount edits or deletion. During What-If those custom formulas retain their last confirmed values. Open Sheets to change their source inputs.
+
+### Reimbursements
+
+Use one explicit suffix per expense, such as `Internet (Pay Taylor)`. Review earlier labels that only mentioned a name. A plain name within a bill label has no reimbursement meaning.
+
+On each detailed and allowance tab, add **Sub Totals Owed** in the right-side label column, G or F. On the next two rows put the other two exact person names in person order. Totals go beside the labels in H or G. For compact, put the allowance person in D2 and detailed person in D3 with amounts in E2:E3. Use the following pattern, with the correct name, amount and payee label ranges.
+
+```text
+=SUMIF(B15:B19,"* (Pay "&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(G8,"~","~~"),"*","~*"),"?","~?")&")",C15:C19)
+```
+
+For the amount owed by the detailed person to the compact person, add the C cell on the **Total Insurance** row to that expression. Keep the Total Insurance label untagged. On Shared Expenses, use these gross subtotals for any separately maintained settlement formulas. Round each pair's difference to cents once, then derive the three net positions from those payable transfers. Compare them to the app with synthetic data before release.
+
+Combined cash flow shows the first two budgets before and after the allowance. Annual reserves are shown separately since a household may already fund them through monthly lines. The app also discloses the difference between bill totals and base shares, and the effect of reimbursements, insurance and rounding on the adjusted share totals.
+
+## Configure and deploy the bridge
+
+1. Open **Extensions → Apps Script**, paste [Code.gs](./Code.gs) and add the **Google Sheets API** advanced service using the **Services** menu. For a standard Google Cloud project, also enable that API in the project.
+2. In **Project Settings → Script Properties**, set **SPREADSHEET_ID** to this workbook's ID. Set **DEVICE_KEYS** to a JSON array containing a distinct password-manager-generated random key for each device. Each key must contain 32–128 characters drawn from letters, digits, hyphen and underscore. Send each key privately to its intended recipient. Removing one key revokes that device on its next request. Remove the earlier HOUSEHOLD_PIN property and disable superseded v1 public deployments as part of migration.
+3. Deploy a web app with **Execute as Me** and **Anyone** when public access is required for direct Safari access. The random device key controls access to all data and writes exposed by this owner-executed bridge. Limit edit access to the spreadsheet and script project. Ten failed key checks trigger a cooldown of up to ten minutes for the deployment. Share the canonical `https://script.google.com/macros/s/DEPLOYMENT_ID/exec` URL through a trusted channel. Share the deployment ID separately for setup-link recipients to verify.
+4. After a synthetic readiness check, open the app from GitHub Pages. Verify the pasted deployment or independently confirm the ID for a setup link before entering the key. On iPhone, install from Safari's **Share → Add to Home Screen**, then connect in the installed app. A fresh session needs its device key again. Disconnect clears the in-memory session. A pending write's deployment URL and receipt ID can remain in that tab's session storage so the outcome can be checked after reconnection.
+
+## Saving, refresh and release checks
+
+- Use one bridge deployment for the workbook. Pause direct spreadsheet edits while household app saves are in progress. The script lock coordinates app requests, and revision checks detect changes before the batch. Sheets does not provide a conditional write that also locks out spreadsheet collaborators.
+- A batch applies the input changes and records its receipt in one Sheets API update. If a reply is lost, use **Check previous save** before saving again. The bridge checks the existing receipt or prevents the old request from subsequently applying. Requests expire after 24 hours and old receipts are pruned. After an expired or irrecoverable outcome, compare the intended change to the current workbook.
+- With the app already loaded, offline users can view the last confirmed in-memory snapshot and experiment in What-If. Save requires connectivity and a current revision. The app has no offline write queue. Cold offline launch and drafts across app restarts are outside this feature.
+- Validate before household use with a disposable workbook. Cover exact formulas, every section's last item, empty slots, simultaneous app edits, rejected transactions, a lost response and a successful readback. Then verify the installed app's keyboard, VoiceOver, storage and safe areas on the target iPhone.

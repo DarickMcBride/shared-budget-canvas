@@ -21,6 +21,7 @@ export interface IncomeItem {
   row: number;
   name: string;
   amount: number;
+  amountReadOnly?: boolean;
 }
 
 export interface SubItem {
@@ -28,6 +29,7 @@ export interface SubItem {
   row: number;
   name: string;
   amount: number;
+  amountReadOnly?: boolean;
 }
 
 export interface ExpenseItem {
@@ -37,6 +39,7 @@ export interface ExpenseItem {
   amount: number;
   formula: string | null;
   weeklyAmount: number | null;
+  amountReadOnly?: boolean;
   category: string | null;
   account: AccountType | null;
   linked: boolean;
@@ -59,6 +62,7 @@ export interface PersonBudget {
 export interface BudgetDocument {
   title: string;
   updatedAt: string;
+  revision?: string;
   sharedBills: SharedBills;
   people: PersonBudget[];
 }
@@ -138,6 +142,8 @@ export interface ComputedBudget {
     totalSharesTaxes: number;
     totalSharesUtilities: number;
     totalSharesAll: number;
+    unallocatedBills: number;
+    shareAdjustments: number;
   };
   settlements: {
     netP2ToP1: number;
@@ -151,6 +157,8 @@ export interface ComputedBudget {
     leftOver: number;
     weekly: number;
     biweekly: number;
+    afterAllowance: number;
+    annualMonthlyReserve: number;
   };
   people: ComputedPersonBudget[];
 }
@@ -171,17 +179,17 @@ export type SubSectionType = 'yearlySubscriptions' | 'yearlyBills' | 'insurance'
 
 export type MutationOp =
   | { type: 'updateSharedBill'; field: SharedBillField; value: number }
-  | { type: 'updateIncome'; personIndex: number; row: number; name?: string; amount: number }
+  | { type: 'updateIncome'; personIndex: number; row: number; name?: string; amount?: number }
   | { type: 'updateAllowance'; personIndex: number; amount: number }
   | {
       type: 'updateExpense';
       personIndex: number;
       row: number;
-      name: string;
-      amount: number;
-      weeklyAmount: number | null;
-      category: string | null;
-      account: AccountType | null;
+      name?: string;
+      amount?: number;
+      weeklyAmount?: number | null;
+      category?: string | null;
+      account?: AccountType | null;
     }
   | {
       type: 'addExpense';
@@ -193,7 +201,7 @@ export type MutationOp =
       account: AccountType | null;
     }
   | { type: 'deleteExpense'; personIndex: number; row: number }
-  | { type: 'updateSubItem'; personIndex: number; section: SubSectionType; row: number; name: string; amount: number }
+  | { type: 'updateSubItem'; personIndex: number; section: SubSectionType; row: number; name?: string; amount?: number }
   | { type: 'addSubItem'; personIndex: number; section: SubSectionType; name: string; amount: number }
   | { type: 'deleteSubItem'; personIndex: number; section: SubSectionType; row: number };
 

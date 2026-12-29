@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FlaskConical,
   Home,
@@ -34,6 +34,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     setTheme,
     syncStatus,
     syncError,
+    syncNotice,
     lastSyncedAt,
     isOffline,
     refreshNow,
@@ -41,10 +42,16 @@ export const AppShell: React.FC<AppShellProps> = ({
     toggleSandbox,
   } = useBudget();
 
+  const [, setTime] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTime((last) => last + 1), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
   // Desktop Cmd/Ctrl+K shortcut for search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (!document.querySelector('dialog[open]') && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         onOpenSearch();
       }
@@ -87,6 +94,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={() => void refreshNow()}
+                disabled={isOffline || syncStatus === 'syncing' || syncStatus === 'saving'}
                 className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 hover:text-sky-400 cursor-pointer"
               >
                 {syncStatus === 'syncing' || syncStatus === 'saving' ? (
@@ -94,10 +102,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <Loader2 className="w-3 h-3 animate-spin text-sky-400" />
                     <span>{syncStatus === 'saving' ? 'Saving…' : 'Syncing…'}</span>
                   </>
-                ) : isOffline ? (
+                ) : config?.mode !== 'demo' && (syncStatus === 'unknown' || syncStatus === 'error') ? (
+                  <span className="text-amber-500">{syncStatus === 'unknown' ? 'Check previous save' : `Stale · ${fmtRelativeTime(lastSyncedAt)}`}</span>
+                ) : isOffline && config?.mode !== 'demo' ? (
                   <>
                     <WifiOff className="w-3 h-3 text-amber-400" />
-                    <span>Offline · Cached</span>
+                    <span>Offline · Last confirmed</span>
                   </>
                 ) : config?.mode === 'demo' ? (
                   <>
@@ -107,7 +117,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 ) : (
                   <>
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    <span>{fmtRelativeTime(lastSyncedAt)}</span>
+                    <span>Synced {fmtRelativeTime(lastSyncedAt)}</span>
                   </>
                 )}
               </button>
@@ -188,16 +198,17 @@ export const AppShell: React.FC<AppShellProps> = ({
       </header>
 
       {/* Sync error toast banner */}
+      {syncNotice && <p role="status" className="max-w-7xl mx-auto px-4 py-2 text-sm">{syncNotice}</p>}
       {syncError && (
         <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 pt-3">
           <div className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-4 py-2.5 text-xs text-rose-500 dark:text-rose-300 flex items-center justify-between gap-2">
-            <span>{syncError}</span>
+            <span role="alert">{syncError}</span>
             <button
               type="button"
               onClick={() => void refreshNow()}
               className="inline-flex items-center gap-1 font-semibold underline cursor-pointer shrink-0"
             >
-              <RefreshCw className="w-3 h-3" /> Retry
+              <RefreshCw className="w-3 h-3" /> {syncStatus === 'unknown' ? 'Check save' : 'Refresh'}
             </button>
           </div>
         </div>
@@ -205,9 +216,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Scrollable Canvas Content */}
       <main
-        className={`flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 ${
-          sandboxActive ? 'pb-40 md:pb-24' : 'pb-24 md:pb-10'
-        }`}
+        className="budget-content flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 pt-4 sm:pt-6"
       >
         {children}
       </main>

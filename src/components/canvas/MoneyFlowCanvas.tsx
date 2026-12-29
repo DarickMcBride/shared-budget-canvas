@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { ArrowRight, CheckCircle2, Edit3 } from 'lucide-react';
 import type { ComputedBudget } from '../../engine/types';
 import { fmtCurrency, fmtSignedCurrency, PERSON_ACCENTS } from '../../utils/format';
@@ -14,6 +14,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
   onSelectPerson,
   onEditBillGroup,
 }) => {
+  const graphId = useId();
   const [mobileLens, setMobileLens] = useState<'flow' | 'settlements'>('flow');
   const [activeNode, setActiveNode] = useState<string | null>(null);
 
@@ -28,15 +29,15 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
     },
     {
       id: 'taxes',
-      label: 'Taxes & Ins.',
-      total: shared.totalTaxesInsuranceMonthly,
+      label: 'Property Taxes',
+      total: shared.totalSharesTaxes,
       color: '#A78BFA',
       shares: shared.shares.map((s) => s.taxes),
     },
     {
       id: 'utilities',
-      label: 'Utilities',
-      total: shared.sharedUtilitiesTotal,
+      label: 'Utility shares',
+      total: shared.totalSharesUtilities,
       color: '#34D399',
       shares: shared.shares.map((s) => s.utilities),
     },
@@ -46,7 +47,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
   const rightY = [46, 128, 210];
   const maxFlow = Math.max(1, ...sources.flatMap((s) => s.shares));
 
-  const renderBillsFlow = () => (
+  const renderBillsFlow = (id: string) => (
     <div className="surface-card rounded-3xl p-4 sm:p-5 flex flex-col justify-between">
       <div className="flex items-center justify-between mb-3">
         <div>
@@ -67,11 +68,11 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
       </div>
 
       <div className="w-full overflow-hidden">
-        <svg viewBox="0 0 460 256" className="w-full h-auto select-none" role="img" aria-label="Shared bills flow diagram">
+        <svg viewBox="0 0 460 256" className="w-full h-auto select-none" aria-hidden="true">
           <defs>
             {sources.map((src, si) =>
               shared.shares.map((_, pi) => (
-                <linearGradient key={`${si}-${pi}`} id={`flow-g-${si}-${pi}`} x1="0%" y1="0%" x2="100%" y2="0%">
+                <linearGradient key={`${si}-${pi}`} id={`${id}-flow-${si}-${pi}`} gradientUnits="userSpaceOnUse" x1="148" y1="0" x2="312" y2="0">
                   <stop offset="0%" stopColor={src.color} />
                   <stop offset="100%" stopColor={PERSON_ACCENTS[pi]?.hex || '#38BDF8'} />
                 </linearGradient>
@@ -82,7 +83,8 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
           {/* Ribbons */}
           {sources.map((src, si) =>
             src.shares.map((amt, pi) => {
-              const strokeW = Math.max(2.2, Math.min(13, (amt / maxFlow) * 13));
+              if (amt === 0) return null;
+              const strokeW = Math.max(2.2, Math.min(13, (Math.abs(amt) / maxFlow) * 13));
               const isHighlighted =
                 !activeNode || activeNode === src.id || activeNode === `p-${pi}`;
               const x1 = 148;
@@ -95,7 +97,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
                   key={`${src.id}-${pi}`}
                   d={d}
                   fill="none"
-                  stroke={`url(#flow-g-${si}-${pi})`}
+                  stroke={`url(#${id}-flow-${si}-${pi})`}
                   strokeWidth={strokeW}
                   strokeLinecap="round"
                   opacity={isHighlighted ? (activeNode ? 0.92 : 0.45) : 0.08}
@@ -160,7 +162,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
                   {share.name}
                 </text>
                 <text x="28" y="39" className="fill-slate-900 dark:fill-slate-100 text-[13px] font-bold tabular-nums">
-                  {fmtCurrency(share.total, 0)}/mo
+                  {fmtCurrency(share.baseBillsTotal)}/mo
                 </text>
               </g>
             );
@@ -168,11 +170,23 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
         </svg>
       </div>
 
+      <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Trace a bill or person">
+        {sources.map((source) => (
+          <button key={source.id} type="button" aria-pressed={activeNode === source.id}
+            className="surface-elevated rounded-lg min-h-9 px-2 text-xs"
+            onClick={() => setActiveNode(activeNode === source.id ? null : source.id)}>{source.label}</button>
+        ))}
+        {shared.shares.map((share, index) => (
+          <button key={share.name} type="button" aria-pressed={activeNode === `p-${index}`}
+            className="surface-elevated rounded-lg min-h-9 px-2 text-xs"
+            onClick={() => setActiveNode(activeNode === `p-${index}` ? null : `p-${index}`)}>{share.name}</button>
+        ))}
+      </div>
       {/* Contextual quick action strip when a node is selected */}
-      <div className="mt-2 min-h-[34px] flex items-center justify-between gap-2 text-xs">
+      <div aria-live="polite" className="mt-2 min-h-[34px] flex items-center justify-between gap-2 text-xs">
         {activeNode && ['mortgage', 'taxes', 'utilities'].includes(activeNode) ? (
           <>
-            <span className="text-slate-500 dark:text-slate-400 truncate">
+            <span className="text-slate-500 dark:text-slate-400 break-words">
               {shared.shares
                 .map((s) => {
                   const v =
@@ -181,7 +195,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
                       : activeNode === 'taxes'
                       ? s.taxes
                       : s.utilities;
-                  return `${s.name}: ${fmtCurrency(v, 0)}`;
+                  return `${s.name}: ${fmtCurrency(v)}`;
                 })
                 .join(' · ')}
             </span>
@@ -199,8 +213,8 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
             const s = shared.shares[idx];
             return (
               <>
-                <span className="text-slate-500 dark:text-slate-400 truncate">
-                  Base {fmtCurrency(s.baseBillsTotal, 0)} · Total {fmtCurrency(s.total, 0)}
+                <span className="text-slate-500 dark:text-slate-400 break-words">
+                  Mortgage {fmtCurrency(s.mortgage)} · Property tax {fmtCurrency(s.taxes)} · Utilities {fmtCurrency(s.utilities)}
                 </span>
                 <button
                   type="button"
@@ -214,7 +228,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
           })()
         ) : (
           <span className="text-slate-500 dark:text-slate-400">
-            Total shared bills: <strong className="text-slate-900 dark:text-slate-100 tabular-nums">{fmtCurrency(shared.totalMonthlySharedBills)}</strong>/mo
+            Base shares <strong className="text-slate-900 dark:text-slate-100 tabular-nums">{fmtCurrency(shared.totalSharesMortgage + shared.totalSharesTaxes + shared.totalSharesUtilities)}</strong>/mo
           </span>
         )}
       </div>
@@ -228,7 +242,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
     { x: 374, y: 196 }, // Person 2 (bottom-right)
   ];
 
-  const renderSettlementsWeb = () => (
+  const renderSettlementsWeb = (id: string) => (
     <div className="surface-card rounded-3xl p-4 sm:p-5 flex flex-col justify-between">
       <div className="flex items-center justify-between mb-3 gap-2">
         <div>
@@ -250,9 +264,9 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
       </div>
 
       <div className="w-full overflow-hidden">
-        <svg viewBox="0 0 460 240" className="w-full h-auto select-none" role="img" aria-label="Household net settlement graph">
+        <svg viewBox="0 0 460 240" className="w-full h-auto select-none" aria-hidden="true">
           <defs>
-            <marker id="arrow-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <marker id={`${id}-arrow`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8" />
             </marker>
           </defs>
@@ -266,10 +280,11 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
             const len = Math.hypot(dx, dy) || 1;
             const ux = dx / len;
             const uy = dy / len;
-            const sx = pA.x + ux * 48;
-            const sy = pA.y + uy * 34;
-            const ex = pB.x - ux * 52;
-            const ey = pB.y - uy * 38;
+            const edge = Math.min(62 / Math.abs(ux), 26 / Math.abs(uy));
+            const sx = pA.x + ux * (edge + 4);
+            const sy = pA.y + uy * (edge + 4);
+            const ex = pB.x - ux * (edge + 6);
+            const ey = pB.y - uy * (edge + 6);
             const mx = (sx + ex) / 2;
             const my = (sy + ey) / 2;
             return (
@@ -282,7 +297,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
                   stroke="#38BDF8"
                   strokeWidth="2.5"
                   strokeDasharray="6 4"
-                  markerEnd="url(#arrow-head)"
+                  markerEnd={`url(#${id}-arrow)`}
                   opacity="0.78"
                 />
                 <g transform={`translate(${mx - 36}, ${my - 13})`}>
@@ -352,6 +367,14 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
         </svg>
       </div>
 
+      <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Settlement positions">
+        {settlements.positions.map((pos) => (
+          <button key={pos.personIndex} type="button" onClick={() => onSelectPerson(pos.personIndex)}
+            className="surface-elevated rounded-lg px-2 min-h-9 text-xs">
+            {pos.name} {pos.netPosition < 0 ? 'pays' : 'receives'} {fmtCurrency(Math.abs(pos.netPosition))} net
+          </button>
+        ))}
+      </div>
       {/* Transfer pills */}
       <div className="mt-2 flex flex-wrap gap-1.5">
         {settlements.transfers.map((tr, i) => (
@@ -360,7 +383,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
             className="text-[11px] px-2.5 py-1 rounded-xl surface-elevated inline-flex items-center gap-1.5 tabular-nums"
           >
             <span className="font-medium">{tr.fromName}</span>
-            <ArrowRight className="w-3 h-3 text-sky-400" />
+            <span>pays</span>
             <span className="font-medium">{tr.toName}</span>
             <strong className="text-sky-500 dark:text-sky-300">{fmtCurrency(tr.amount)}</strong>
           </div>
@@ -376,6 +399,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
         <button
           type="button"
           onClick={() => setMobileLens('flow')}
+          aria-pressed={mobileLens === 'flow'}
           className={`flex-1 py-2 text-xs font-semibold rounded-xl transition cursor-pointer ${
             mobileLens === 'flow'
               ? 'bg-sky-500 text-slate-950 shadow-sm'
@@ -387,6 +411,7 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
         <button
           type="button"
           onClick={() => setMobileLens('settlements')}
+          aria-pressed={mobileLens === 'settlements'}
           className={`flex-1 py-2 text-xs font-semibold rounded-xl transition cursor-pointer ${
             mobileLens === 'settlements'
               ? 'bg-sky-500 text-slate-950 shadow-sm'
@@ -399,11 +424,11 @@ export const MoneyFlowCanvas: React.FC<MoneyFlowCanvasProps> = ({
 
       {/* Mobile: active lens; Desktop (lg+): side-by-side 2-column financial canvas */}
       <div className="hidden lg:grid lg:grid-cols-2 gap-4">
-        {renderBillsFlow()}
-        {renderSettlementsWeb()}
+        {renderBillsFlow(graphId + '-desktop')}
+        {renderSettlementsWeb(graphId + '-desktop')}
       </div>
       <div className="lg:hidden">
-        {mobileLens === 'flow' ? renderBillsFlow() : renderSettlementsWeb()}
+        {mobileLens === 'flow' ? renderBillsFlow(graphId + '-mobile') : renderSettlementsWeb(graphId + '-mobile')}
       </div>
     </section>
   );

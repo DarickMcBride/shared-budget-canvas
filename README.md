@@ -1,22 +1,23 @@
 # Shared Budget Canvas
 
-A dynamic, **iPhone-first Adaptive Financial Canvas** PWA synced 2-way with Google Sheets via a lightweight bound Google Apps Script JSON bridge.
+An iPhone-first React PWA for a three-person household budget backed by Google Sheets. The built-in demo uses synthetic data and can run from the GitHub Pages application without a spreadsheet.
 
-## Features
-- **iPhone PWA & Desktop Canvas**: Translucent mobile bottom tab bar, safe-area insets, `>=16px` inputs (no iOS zoom), slide-up bottom-sheet editors, and a wide multi-column canvas on iPad/desktop.
-- **Dark-First Modern Fintech UI**: Crisp dark charcoal/slate surfaces with Light & System theme toggles and tabular numerals.
-- **Interactive Money-Flow & Net Settlements Canvas**: Interactive SVG Shared Bills Flow ribbons and Net Settlements triangle web with `$0.00` balance check.
-- **Full 2-Way Editing + Safe Row Add/Delete**: Edit shared bills, paychecks, spending allowances, weekly-formula expenses (`=W*52/12`), yearly reserves, and insurance breakdowns; safely add or delete rows with column-scoped Apps Script formula normalization.
-- **What-If Sandbox Mode**: Experiment with Quick Levers sliders and arbitrary edits locally, see real-time combined cashflow deltas, and review before committing atomically to Google Sheets.
-- **Instant Cached Boot + Cross-Household Search**: Opens immediately from `localStorage` cache while syncing live in the background, plus filter across all budgets by person, category, bank account, or payee.
-- **Privacy by Design**: Zero budget numbers, personal names, Sheet IDs, or PINs are stored in this repository.
+- View shared bill allocations, monthly cash flow, reserves and payable reimbursements.
+- Edit supported inputs through a Google Apps Script bridge. A prepared workbook contains stable input slots and validated formulas.
+- Test changes in What-If, review the exact changes and save them together. Concurrent edits require a review against the latest revision.
+- View a last confirmed budget offline while the session is open. Live saves require an active connection.
 
-## Setup
-See [`apps-script/APPS_SCRIPT_SETUP.md`](./apps-script/APPS_SCRIPT_SETUP.md) for the 2-minute Google Apps Script bridge setup.
+## Connect a workbook
 
-## Local Development
-```bash
-npm install
+Follow the [v2 bridge setup and workbook layout](apps-script/APPS_SCRIPT_SETUP.md). Existing deployments need the v2 Apps Script, workbook preparation and new per-device keys. Start with a disposable spreadsheet and synthetic data.
+
+## Local development
+
+```sh
+npm ci
 npm test
+npm run build
 npm run dev
 ```
+
+The test suite uses synthetic documents and a local bridge fixture. GitHub Pages builds the project with Node 22.

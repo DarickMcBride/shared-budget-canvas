@@ -1,0 +1,369 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it } from 'vitest';
+
+const script = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
+const deviceKey = 'a'.repeat(32); // Synthetic fixture only.
+
+function coordinates(a1) {
+  const [, letter, row] = /^([A-Z])(\d+)$/.exec(a1);
+  return [Number(row), letter.charCodeAt(0) - 64];
+}
+
+function sheet(id, name, cells) {
+  const grid = new Map();
+  const get = (r, c) => {
+    const cell = grid.get(`${r}/${c}`) ?? { value: '', formula: '' };
+    if (cell.formula.startsWith('=IF(A') && grid.get(`${r}/1`)?.value && cell.value === '') {
+      return { ...cell, value: 0 };
+    }
+    return cell;
+  };
+  function set(r, c, value, formula = '') {
+    grid.set(`${r}/${c}`, { value, formula });
+  }
+  for (const [a1, cell] of Object.entries(cells)) {
+    set(...coordinates(a1), ...(Array.isArray(cell) ? cell : [cell]));
+  }
+  const sh = {
+    grid, set, get,
+    getSheetId: () => id,
+    getName: () => name,
+    getLastRow: () => Math.max(...[...grid.keys()].map((key) => Number(key.split('/')[0]))),
+    getRange(row, col, height = 1, width = 1) {
+      if (typeof row === 'string') {
+        const [from, to] = row.split(':');
+        [row, col] = coordinates(from);
+        if (to) {
+          const [endRow, endCol] = coordinates(to);
+          height = endRow - row + 1;
+          width = endCol - col + 1;
+        }
+      }
+      if (row < 1 || col < 1) throw Error('Invalid range');
+      const matrix = (field) => Array.from({ length: height }, (_, r) =>
+        Array.from({ length: width }, (_, c) => get(row + r, col + c)[field]));
+      return {
+        getValues: () => matrix('value'), getFormulas: () => matrix('formula'),
+        getValue: () => get(row, col).value, getFormula: () => get(row, col).formula,
+        getNumRows: () => height, getNumColumns: () => width, getRow: () => row, getColumn: () => col,
+        getSheet: () => sh, getA1Notation: () => String.fromCharCode(64 + col) + row,
+      };
+    },
+    getDataRange: () => sh.getRange(1, 1, sh.getLastRow(), 11),
+  };
+  return sh;
+}
+
+function owed(names, amounts, label, suffix = '') {
+  return '=SUMIF(' + names + ',"* (Pay "&SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(' + label +
+    ',"~","~~"),"*","~*"),"?","~?")&")",' + amounts + ')' + suffix;
+}
+
+function fixture() {
+  const shared = sheet(1, 'Shared Expenses', {
+    A3: 'Alex', A4: 'Morgan', A5: 'Taylor', I3: 1200, I4: 500, I5: 150, I6: 750, J11: 300,
+    I12: 1200, I17: 120, I18: 90, I19: 30, J18: 20, J19: 10,
+    B3: [525, '=INT((ROUNDUP(ROUND(SUM(SBC_firstLoan,SBC_secondLoan,SBC_extraMortgage),2),0)*100-ROUND(B5*100,0))/2)/100'],
+    B4: [525, '=ROUNDUP(ROUND(SUM(SBC_firstLoan,SBC_secondLoan,SBC_extraMortgage),2),0)-B3-B5'],
+    B5: [800, '=ROUND(SBC_p3MortgageBase+SBC_extraMortgage/3,2)'],
+    C3: [100, '=INT(ROUND(SBC_propertyTaxesMonthly*100,0)/3)/100'],
+    C4: [100, '=C3'], C5: [100, '=SBC_propertyTaxesMonthly-C3-C4'],
+    D3: [80, '=ROUND(SUM(SBC_trashWater,SBC_smud,SBC_pge)/3,0)'], D4: [80, '=D3'],
+    D5: [70, '=ROUND(SBC_trashWater/3,0)+SBC_p3Smud+SBC_p3Pge'],
+  });
+  const detailed = sheet(2, "Alex's Budget", {
+    A1: 'Yearly Subscriptions', B2: 'Membership', C2: 120, B4: 'Total', C4: [120, '=SUM(C2:C3)'], C5: [10, '=C4/12'],
+    A6: 'Yearly Bills', B7: 'Registration', C7: 60, B9: 'Total', C9: [60, '=SUM(C7:C8)'], C10: [5, '=C9/12'],
+    A11: 'Insurance', B12: 'Policy', C12: 240,
+    A14: 'Monthly Expenses', B15: 'Phone', C15: 50, D15: 'Bills', F15: 'Tax',
+    B16: 'Total Insurance', C16: [240, '=SUM(C12:C13)'], D16: 'Insurance', F16: 'Mortgage',
+    B17: 'Loan (Pay Taylor)', C17: [100, '=H2/30'], D17: 'Bills', F17: 'Mortgage',
+    B20: 'Add to Mortgage Account', C20: [310, '=SUMIF(F15:F19,"Mortgage",C15:C19)-SBC_pge'],
+    B21: 'Add to Tax Account', C21: [80, '=SUMIF(F15:F19,"Tax",C15:C19)+SBC_pge'],
+    B22: 'Total Expenses', C22: [390, '=C20+C21'],
+    A24: 'Spending by Category', A25: 'Bills', A26: 'Insurance', A28: 'Total',
+    G1: 'Money In', G2: 'Paycheck', H2: 3000, G3: 'Total Income', H3: [3000, '=SUM(H2:H2)'],
+    G4: 'Left Over', H4: [2610, '=H3-C22'],
+    G7: 'Sub Totals Owed', G8: 'Morgan', G9: 'Taylor',
+    H8: [0, owed('B15:B19', 'C15:C19', 'G8')], H9: [340, owed('B15:B19', 'C15:C19', 'G9', '+C16')],
+    H15: 'Adjacent content', K2: [17, '=8+9'],
+  });
+  const allowance = sheet(3, "Morgan's Budget", {
+    A1: 'Monthly Expenses', A2: 'Alpha', B2: 10, C2: 'Bills', A3: 'Beta', B3: 20, C3: 'Bills',
+    A4: 'Gamma', B4: 30, C4: 'Bills', A7: 'Total Expenses', B7: [60, '=SUM(B2:B6)'],
+    A9: 'Spending by Category', A10: 'Bills', A12: 'Total',
+    F1: 'Money In', F2: 'Salary', G2: 1000, F3: 'Total Income', G3: [1000, '=SUM(G2:G2)'],
+    F4: 'Income minus expenses', G4: [940, '=G3-B7'],
+    F5: 'Monthly Spending Allowance', G5: 150, F6: 'Left Over After Spending Money', G6: [790, '=G4-G5'],
+    F7: 'Sub Totals Owed', F8: 'Alex', F9: 'Taylor',
+    G8: [0, owed('A2:A6', 'B2:B6', 'F8')], G9: [0, owed('A2:A6', 'B2:B6', 'F9')],
+    J2: 'Adjacent content',
+  });
+  const compact = sheet(4, "Taylor's Budget", {
+    A1: 'Expenses', A2: 'Insurance premium', B2: [25, '=SUM(J2:J4)'],
+    A5: 'Total Expenses', B5: [25, '=SUM(B2:B4)'], D2: 'Morgan', D3: 'Alex',
+    E2: [0, owed('A2:A4', 'B2:B4', 'D2')], E3: [0, owed('A2:A4', 'B2:B4', 'D3')],
+  });
+  for (let row = 25; row <= 27; row++) detailed.set(row, 2, '', `=IF(A${row}="","",SUMIF(D15:D19,A${row},C15:C19))`);
+  for (let row = 10; row <= 11; row++) allowance.set(row, 2, '', `=IF(A${row}="","",SUMIF(C2:C6,A${row},B2:B6))`);
+  const archive = sheet(5, "Alex's Budget Archive", { A1: 'Untouched' });
+  const sheets = [shared, archive, detailed, allowance, compact];
+  const named = {
+    firstLoan: 'I3', secondLoan: 'I4', extraMortgage: 'I5', p3MortgageBase: 'I6', propertyTaxesMonthly: 'J11',
+    homeInsuranceAnnual: 'I12', trashWater: 'I17', smud: 'I18', pge: 'I19', p3Smud: 'J18', p3Pge: 'J19',
+  };
+  const properties = new Map([['DEVICE_KEYS', JSON.stringify([deviceKey])], ['SPREADSHEET_ID', 'synthetic-workbook']]);
+  const workbook = {
+    getName: () => 'Fixture', getSheets: () => sheets, getSheetByName: (name) => sheets.find((sh) => sh.getName() === name),
+    getRangeByName: (name) => named[name.slice(4)] ? shared.getRange(named[name.slice(4)]) : null,
+  };
+  const metadata = new Map();
+  const calls = [];
+  let failNext = false, failReadback = false, skipRead = false, defer = false, delayed;
+  let allowanceAmountFormat;
+  function applyRequests(requests) {
+    for (const request of requests) {
+      const create = request.createDeveloperMetadata;
+      if (create && metadata.has(create.developerMetadata.metadataId)) throw Error('Duplicate ID');
+    }
+    for (const request of requests) {
+      const { createDeveloperMetadata, updateDeveloperMetadata, deleteDeveloperMetadata, updateCells } = request;
+      if (createDeveloperMetadata) metadata.set(createDeveloperMetadata.developerMetadata.metadataId, createDeveloperMetadata.developerMetadata);
+      if (updateDeveloperMetadata) Object.assign(metadata.get(updateDeveloperMetadata.dataFilters[0].developerMetadataLookup.metadataId),
+        updateDeveloperMetadata.developerMetadata);
+      if (deleteDeveloperMetadata) metadata.delete(deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId);
+      if (updateCells) {
+        if (updateCells.fields !== 'userEnteredValue') throw Error('Unexpected write mask');
+        const { sheetId, rowIndex, columnIndex } = updateCells.start;
+        const value = updateCells.rows[0].values[0].userEnteredValue;
+        const weekly = value?.formulaValue?.match(/^=([-\d.]+)\*52\/12$/);
+        sheets.find((sh) => sh.getSheetId() === sheetId).set(rowIndex + 1, columnIndex + 1,
+          value?.numberValue ?? value?.stringValue ?? (weekly ? Number(weekly[1]) * 52 / 12 : ''), value?.formulaValue);
+      }
+    }
+  }
+  const context = {
+    SpreadsheetApp: { openById(id) {
+      if (skipRead) throw Error('Synthetic read failure');
+      if (id !== 'synthetic-workbook') throw Error('Unexpected workbook');
+      return workbook;
+    } },
+    Sheets: { Spreadsheets: {
+      get(id, { ranges }) {
+        if (id !== 'synthetic-workbook' || ranges.length !== 4) throw Error('Wrong workbook');
+        return {
+          properties: { title: 'Fixture' },
+          namedRanges: Object.entries(named).map(([name, address]) => {
+            const [row, col] = coordinates(address);
+            return { name: 'SBC_' + name, range: { sheetId: 1, startRowIndex: row - 1, startColumnIndex: col - 1,
+              endRowIndex: row, endColumnIndex: col } };
+          }),
+          developerMetadata: [...metadata.values()],
+          sheets: sheets.filter((sh) => ranges.includes("'" + sh.getName().replaceAll("'", "''") + "'")).map((sh) => ({
+            properties: { sheetId: sh.getSheetId(), title: sh.getName() },
+            data: [{ rowData: Array.from({ length: sh.getLastRow() }, (_, r) => ({
+              values: Array.from({ length: 11 }, (_, c) => {
+                const cell = sh.get(r + 1, c + 1);
+                const value = typeof cell.value === 'number' ? { numberValue: cell.value } : { stringValue: cell.value };
+                const format = sh.getSheetId() === 3 && r === 1 && c === 1 ? allowanceAmountFormat : null;
+                return {
+                  userEnteredValue: cell.formula ? { formulaValue: cell.formula } : value, effectiveValue: value,
+                  effectiveFormat: format ? { numberFormat: { type: format } } : undefined,
+                };
+              }),
+            })) }],
+          })),
+        };
+      },
+      DeveloperMetadata: { search(req) {
+        return { matchedDeveloperMetadata: [...metadata.values()]
+          .filter((item) => item.metadataKey === req.dataFilters[0].developerMetadataLookup.metadataKey)
+          .map((developerMetadata) => ({ developerMetadata })) };
+      } },
+      batchUpdate({ requests }) {
+        calls.push(requests);
+        if (failNext) {
+          failNext = false;
+          throw Error('Synthetic failure');
+        }
+        if (defer) {
+          defer = false;
+          delayed = () => applyRequests(requests);
+          throw Error('Uncertain delayed request');
+        }
+        applyRequests(requests);
+        if (failReadback) skipRead = true;
+      },
+    } },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: (key) => properties.get(key), setProperty: (key, value) => properties.set(key, value),
+    }) },
+    Utilities: { computeDigest: (_, value) => [...createHash('sha256').update(value).digest()], DigestAlgorithm: { SHA_256: 'sha256' } },
+    ContentService: { createTextOutput: (value) => ({ setMimeType: () => JSON.parse(value) }), MimeType: { JSON: 'json' } },
+  };
+  runInNewContext(script, context);
+  const post = (action, fields = {}) => context.doPost({ postData: { contents: JSON.stringify({
+    key: deviceKey, version: '2.0.0', action, ...fields,
+  }) } });
+  const read = () => {
+    const result = post('readAll');
+    expect(result.ok, result.error).toBe(true);
+    return result.data;
+  };
+  return { post, read, shared, detailed, allowance, compact, archive, calls, properties,
+    failNext: () => { failNext = true; }, failReadback: () => { failReadback = true; },
+    allowReadback: () => { skipRead = false; failReadback = false; },
+    delayNext: () => { defer = true; }, applyDelayed: () => delayed(),
+    formatAllowanceAmount: (format) => { allowanceAmountFormat = format; } };
+}
+
+function batch(base, ops) {
+  return { baseRevision: base.revision, requestId: Date.now() + '-' + randomUUID(), ops };
+}
+const del = (row) => ({ type: 'deleteExpense', personIndex: 1, row });
+const add = (name, category = 'Bills') => ({ type: 'addExpense', personIndex: 1, name, weeklyAmount: -12.5, category });
+const extra = (value) => ({ type: 'updateSharedBill', field: 'extraMortgage', value });
+
+describe('Apps Script bridge against a synthetic workbook', () => {
+  it('opens the configured workbook, ignores prefix tabs, and keeps Insurance category separate', () => {
+    const book = fixture();
+    const doc = book.read();
+    expect(doc.people.map((person) => person.layout)).toEqual(['detailed', 'allowance', 'compact']);
+    expect(doc.people[0].insuranceItems[0].amount).toBe(240);
+    expect(doc.people[2].expenses[0]).toMatchObject({ linked: false, amountReadOnly: true, amount: 25 });
+    book.allowance.set(5, 6, 'Renamed allowance');
+    expect(book.post('readAll').error).toBe('LAYOUT');
+  });
+
+  it('rejects stale and out-of-section edits, with an atomic revision that survives a return to the old amounts', () => {
+    const book = fixture();
+    const base = book.read();
+    expect(book.post('batchMutate', batch(base, [del(2)])).ok).toBe(true);
+    expect(book.post('batchMutate', batch(base, [del(3)])).error).toBe('CONFLICT');
+    expect(book.allowance.get(3, 1).value).toBe('Beta');
+    const newer = book.read();
+    expect(book.post('batchMutate', batch(newer, [extra(200), del(7)])).error).toBe('INVALID_TARGET');
+    expect(book.shared.get(5, 9).value).toBe(150);
+    expect(book.calls).toHaveLength(1);
+    expect(book.post('batchMutate', batch(newer, [extra(200)])).ok).toBe(true);
+    expect(book.post('batchMutate', batch(book.read(), [extra(150)])).ok).toBe(true);
+    expect(book.read().revision).not.toBe(newer.revision);
+  });
+
+  it('writes literal labels, preserves custom formulas, and leaves unrelated columns and summaries intact', () => {
+    const book = fixture();
+    const result = book.post('batchMutate', batch(book.read(), [
+      add('=Example', 'New category'), del(2),
+      { type: 'updateExpense', personIndex: 0, row: 17, name: 'Retitled (Pay Taylor)' },
+    ]));
+    expect(result.ok, result.error).toBe(true);
+    expect(book.allowance.get(5, 1)).toEqual({ value: '=Example', formula: '' });
+    expect(result.data.people[1].expenses.find((exp) => exp.name === '=Example').weeklyAmount).toBe(-12.5);
+    expect(book.allowance.get(11, 1).value).toBe('New category');
+    expect(book.allowance.get(7, 2).formula).toBe('=SUM(B2:B6)');
+    expect(book.allowance.get(3, 1).value).toBe('Beta');
+    expect(book.detailed.get(17, 3).formula).toBe('=H2/30');
+    expect(book.detailed.get(2, 11).formula).toBe('=8+9');
+    expect(book.detailed.get(15, 8).value).toBe('Adjacent content');
+    expect(book.archive.get(1, 1).value).toBe('Untouched');
+  });
+
+  it('applies each request once even when committed readback fails', () => {
+    const book = fixture();
+    const command = batch(book.read(), [add('New expense')]);
+    book.failReadback();
+    const response = book.post('batchMutate', command);
+    expect(response).toMatchObject({ ok: true, requestId: command.requestId, applied: 1, refreshRequired: true });
+    book.allowReadback();
+    expect(book.post('batchMutate', command).applied).toBe(1);
+    expect(book.post('reconcileMutation', { requestId: command.requestId }).data.people[1].expenses
+      .filter((expense) => expense.name === 'New expense')).toHaveLength(1);
+    expect(book.calls).toHaveLength(1);
+    expect(book.post('batchMutate', { ...command, ops: [del(2)] }).error).toBe('ID_REUSED');
+  });
+
+  it('fences a missing receipt before allowing another edit', () => {
+    const book = fixture();
+    const command = batch(book.read(), [del(2)]);
+    book.failNext();
+    expect(book.post('batchMutate', command).error).toBe('OUTCOME_UNKNOWN');
+    expect(book.post('reconcileMutation', { requestId: command.requestId }).error).toBe('SAVE_CANCELLED');
+    expect(book.post('batchMutate', command).error).toBe('SAVE_CANCELLED');
+    expect(book.allowance.get(2, 1).value).toBe('Alpha');
+  });
+
+  it('fences two different requests for one revision even when an old write outlives the script lock', () => {
+    const book = fixture();
+    expect(book.post('batchMutate', batch(book.read(), [extra(160)])).ok).toBe(true);
+    const base = book.read();
+    book.delayNext();
+    expect(book.post('batchMutate', batch(base, [extra(300)])).error).toBe('OUTCOME_UNKNOWN');
+    book.detailed.set(2, 11, 0.25, '=RAND()');
+    const current = book.read();
+    expect(current.revision).not.toBe(base.revision);
+    expect(book.post('batchMutate', batch(current, [extra(200)])).ok).toBe(true);
+    expect(() => book.applyDelayed()).toThrow('Duplicate ID');
+    expect(book.shared.get(5, 9).value).toBe(200);
+  });
+
+  it('rejects orphan amounts, invalid accounts, and weekly values outside the monthly range', () => {
+    const book = fixture();
+    const before = book.read();
+    expect(book.post('batchMutate', batch(before, [{ ...add('Too high'), weeklyAmount: 500000000 }])).error)
+      .toBe('INVALID_AMOUNT');
+    book.detailed.set(12, 2, '');
+    expect(book.post('readAll').error).toBe('LAYOUT');
+    book.detailed.set(12, 2, 'Policy');
+    book.detailed.set(15, 6, 'Tax ');
+    expect(book.post('readAll').error).toBe('LAYOUT');
+    expect(book.calls).toHaveLength(0);
+  });
+
+  it('rejects summary errors, empty categories, and no-op updates in a mixed batch', () => {
+    const book = fixture();
+    const base = book.read();
+    expect(book.post('batchMutate', batch(base, [extra(300), { type: 'updateExpense', personIndex: 1, row: 2, account: 'Tax' }])).error)
+      .toBe('INVALID_TARGET');
+    expect(book.post('batchMutate', batch(base, [extra(300), { type: 'updateIncome', personIndex: 0, row: 2 }])).error)
+      .toBe('INVALID_REQUEST');
+    book.detailed.set(20, 3, '#REF!', '=SUMIF(F15:F19,"Mortgage",C15:C19)-SBC_pge');
+    expect(book.post('readAll').error).toBe('LAYOUT');
+    expect(book.calls).toHaveLength(0);
+  });
+
+  it('accepts Sheets normalization of a one-cell SUM after import', () => {
+    const book = fixture();
+    book.detailed.set(3, 8, 3000, '=SUM(H2)');
+    book.allowance.set(3, 7, 1000, '=SUM(G2)');
+    const result = book.read();
+    expect(result.people[0].incomeItems[0].amount).toBe(3000);
+    expect(result.people[1].incomeItems[0].amount).toBe(1000);
+  });
+
+  it('rejects date, time, and percent serial values in currency inputs', () => {
+    const book = fixture();
+    for (const format of ['DATE', 'TIME', 'DATE_TIME', 'PERCENT']) {
+      book.formatAllowanceAmount(format);
+      expect(book.post('readAll').error).toBe('LAYOUT');
+    }
+    book.formatAllowanceAmount('CURRENCY');
+    expect(book.read().people[1].expenses[0].amount).toBe(10);
+  });
+
+  it('enforces the failed-key cooldown before allowing additional checks', () => {
+    const book = fixture();
+    for (let i = 0; i < 10; i++) {
+      expect(book.post('readAll', { key: 'Z'.repeat(32) }).error).toBe('ACCESS_DENIED');
+    }
+    expect(book.post('readAll').error).toBe('THROTTLED');
+  });
+
+  it('returns stable codes without private exception details', () => {
+    const book = fixture();
+    book.properties.delete('SPREADSHEET_ID');
+    expect(book.post('readAll')).toEqual({ ok: false, version: '2.0.0', error: 'CONFIGURATION' });
+  });
+});

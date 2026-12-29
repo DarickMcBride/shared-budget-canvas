@@ -75,7 +75,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
         <div className="surface-card rounded-3xl p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Combined Left Over
+              Combined Before Allowance
             </span>
             <div className="inline-flex p-0.5 rounded-lg surface-elevated text-[10px] font-semibold">
               {(['monthly', 'weekly', 'biweekly'] as const).map((c) => (
@@ -96,7 +96,9 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
             {fmtCurrency(combinedVal)}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
-            {activeDoc.people[0]?.name} + {activeDoc.people[1]?.name} combined cashflow
+            {activeDoc.people[0]?.name} + {activeDoc.people[1]?.name}
+            <br />{fmtCurrency(combined.afterAllowance)}/mo after allowance
+            <br />{fmtCurrency(combined.annualMonthlyReserve)}/mo annual reserves tracked separately
           </div>
         </div>
 
@@ -107,7 +109,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-500 dark:text-emerald-400">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              Balanced
+              {settlements.totalNetCheck === 0 ? 'Payable transfers balance' : 'Check transfers'}
             </span>
           </div>
           <div className="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums mt-1.5">
@@ -163,15 +165,15 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
                 <div className="grid grid-cols-3 gap-1.5 text-[11px] tabular-nums">
                   <div className="rounded-xl bg-slate-200/50 dark:bg-slate-900/60 px-2 py-1.5">
                     <div className="text-slate-500 dark:text-slate-400 text-[10px]">Mortgage</div>
-                    <div className="font-semibold">{fmtCurrency(share.mortgage, 0)}</div>
+                    <div className="font-semibold">{fmtCurrency(share.mortgage)}</div>
                   </div>
                   <div className="rounded-xl bg-slate-200/50 dark:bg-slate-900/60 px-2 py-1.5">
                     <div className="text-slate-500 dark:text-slate-400 text-[10px]">Taxes</div>
-                    <div className="font-semibold">{fmtCurrency(share.taxes, 0)}</div>
+                    <div className="font-semibold">{fmtCurrency(share.taxes)}</div>
                   </div>
                   <div className="rounded-xl bg-slate-200/50 dark:bg-slate-900/60 px-2 py-1.5">
                     <div className="text-slate-500 dark:text-slate-400 text-[10px]">Utilities</div>
-                    <div className="font-semibold">{fmtCurrency(share.utilities, 0)}</div>
+                    <div className="font-semibold">{fmtCurrency(share.utilities)}</div>
                   </div>
                 </div>
                 {idx > 0 && (
@@ -184,6 +186,11 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({ onOpenEditor }) =>
             );
           })}
         </div>
+        <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+          Bill total minus base shares {fmtSignedCurrency(shared.unallocatedBills)}.
+          Base shares exclude insurance, and utility allocations use separate inputs for {p3Name}.
+          Net reimbursements, the assigned insurance contribution and whole-dollar rounding add {fmtSignedCurrency(shared.shareAdjustments)} to base shares.
+        </p>
       </section>
 
       {/* Tap-to-Edit Shared Bills Cards */}

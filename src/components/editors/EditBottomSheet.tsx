@@ -5,12 +5,13 @@ import type {
   BudgetDocument,
   ExpenseItem,
   IncomeItem,
-  MutationOp,
   SharedBillField,
   SubItem,
   SubSectionType,
 } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
+import { detectPayeeName } from '../../engine/calculator';
+import { ModalSheet } from '../layout/ModalSheet';
 import { fmtCurrency } from '../../utils/format';
 
 export type EditorTarget =
@@ -23,27 +24,18 @@ export type EditorTarget =
   | { kind: 'addSubItem'; personIndex: number; section: SubSectionType; sectionLabel: string };
 
 interface EditBottomSheetProps {
-  target: EditorTarget | null;
+  target: EditorTarget;
+  openedFrom: BudgetDocument;
   onClose: () => void;
 }
 
-function stripPayeeTag(name: string, otherNames: string[]): string {
-  let out = name;
-  for (const nm of otherNames) {
-    const re = new RegExp(`\\s*\\(\\s*pay\\s+${nm}\\s*\\)`, 'gi');
-    out = out.replace(re, '');
-  }
-  return out.trim();
+function applyPayeeTag(name: string, payee: string | null): string {
+  const base = name.replace(/ \(Pay [^()]+\)$/i, '').trim();
+  return payee ? `${base} (Pay ${payee})` : base;
 }
 
-function applyPayeeTag(name: string, payee: string | null, otherNames: string[]): string {
-  const base = stripPayeeTag(name, otherNames);
-  if (!payee) return base;
-  return `${base} (Pay ${payee})`;
-}
-
-export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClose }) => {
-  const { activeDoc, applyEdit, sandboxActive } = useBudget();
+export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, openedFrom, onClose }) => {
+  const { applyEdit, sandboxActive, canWrite, syncStatus, syncNotice, refreshNow, config, liveDoc } = useBudget();
   const [name, setName] = useState('');
   const [amountStr, setAmountStr] = useState('');
   const [isWeekly, setIsWeekly] = useState(false);
@@ -55,7 +47,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!target || !activeDoc) return;
+    const activeDoc = openedFrom;
     setConfirmDelete(false);
     setError(null);
     setSaving(false);
@@ -76,9 +68,8 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
       const others = activeDoc.people
         .filter((p) => p.index !== target.personIndex)
         .map((p) => p.name);
-      const matchedPayee =
-        others.find((n) => target.item.name.toLowerCase().includes(n.toLowerCase())) || null;
-      setName(target.item.name);
+      const matchedPayee = detectPayeeName(target.item.name, others);
+      setName(matchedPayee ? applyPayeeTag(target.item.name, null) : target.item.name);
       setPayee(matchedPayee);
       if (target.item.weeklyAmount !== null) {
         setIsWeekly(true);
@@ -106,186 +97,100 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
       setAmountStr('');
       setIsWeekly(false);
     }
-  }, [target, activeDoc]);
-
-  if (!target || !activeDoc) return null;
+  }, [target, openedFrom]);
 
   const personIdx = 'personIndex' in target ? target.personIndex : -1;
-  const person = personIdx >= 0 ? activeDoc.people[personIdx] : null;
+  const person = personIdx >= 0 ? openedFrom.people[personIdx] : null;
   const otherPeople = person
-    ? activeDoc.people.filter((p) => p.index !== person.index).map((p) => p.name)
+    ? openedFrom.people.filter((p) => p.index !== person.index).map((p) => p.name)
     : [];
 
-  const parsedNum = Number(amountStr);
+  const parsedNum = amountStr.trim() === '' ? NaN : Number(amountStr);
+  const amountReadOnly = 'item' in target && !!target.item.amountReadOnly;
+  const stale = !sandboxActive && config?.mode === 'live' && openedFrom.revision !== liveDoc?.revision;
+  const canSubmit = sandboxActive ? syncStatus !== 'saving' && syncStatus !== 'unknown' : canWrite && !stale;
   const monthlyPreview =
     isWeekly && Number.isFinite(parsedNum) ? (parsedNum * 52) / 12 : parsedNum;
 
-  const handlePayeeSelect = (nextPayee: string | null) => {
-    setPayee(nextPayee);
-    setName((prev) => applyPayeeTag(prev, nextPayee, otherPeople));
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!Number.isFinite(parsedNum)) {
-      setError('Enter a valid number.');
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (saving || !canSubmit) return;
+    if (!amountReadOnly && (!Number.isFinite(parsedNum) || Math.abs(parsedNum) > 1000000000 ||
+      Math.abs(parsedNum * 100 - Math.round(parsedNum * 100)) > 0.00002 ||
+      ((target.kind === 'allowance' || target.kind === 'sharedBill') && parsedNum < 0))) {
+      setError('Enter an amount with at most two decimal places. Allowances and shared bills must be zero or greater.');
       return;
     }
-
+    const baseName = name.trim();
+    const isExpense = target.kind === 'expense' || target.kind === 'addExpense';
+    if (isExpense && /\(pay\b/i.test(baseName)) {
+      setError('Use the payee buttons to add a reimbursement.');
+      return;
+    }
+    const cleanName = isExpense && baseName ? applyPayeeTag(baseName, payee) : baseName;
+    if (['income', 'expense', 'addExpense', 'subItem', 'addSubItem'].includes(target.kind) && !cleanName) {
+      setError('Enter a name for this entry.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      if (target.kind === 'sharedBill') {
-        const op: MutationOp = { type: 'updateSharedBill', field: target.field, value: parsedNum };
-        await applyEdit((draft: BudgetDocument) => {
+      await applyEdit((draft) => {
+        if (target.kind === 'sharedBill') {
           draft.sharedBills[target.field] = parsedNum;
-        }, [op]);
-      } else if (target.kind === 'income') {
-        const op: MutationOp = {
-          type: 'updateIncome',
-          personIndex: target.personIndex,
-          row: target.item.row,
-          name: name.trim() || target.item.name,
-          amount: parsedNum,
-        };
-        await applyEdit((draft) => {
-          const hit = draft.people[target.personIndex].incomeItems.find((x) => x.id === target.item.id);
-          if (hit) {
-            hit.name = name.trim() || hit.name;
-            hit.amount = parsedNum;
-          }
-        }, [op]);
-      } else if (target.kind === 'allowance') {
-        const op: MutationOp = {
-          type: 'updateAllowance',
-          personIndex: target.personIndex,
-          amount: parsedNum,
-        };
-        await applyEdit((draft) => {
-          draft.people[target.personIndex].monthlySpendingAllowance = parsedNum;
-        }, [op]);
-      } else if (target.kind === 'expense') {
-        const cleanName = name.trim();
-        if (!cleanName) {
-          setError('Expense name is required.');
-          setSaving(false);
           return;
         }
-        const weeklyVal = isWeekly ? parsedNum : null;
-        const amtVal = isWeekly ? (parsedNum * 52) / 12 : parsedNum;
-        const catVal = person?.layout === 'compact' ? null : category;
-        const acctVal = person?.layout === 'detailed' ? account : null;
-        const op: MutationOp = {
-          type: 'updateExpense',
-          personIndex: target.personIndex,
-          row: target.item.row,
-          name: cleanName,
-          amount: amtVal,
-          weeklyAmount: weeklyVal,
-          category: catVal,
-          account: acctVal,
-        };
-        await applyEdit((draft) => {
-          const p = draft.people[target.personIndex];
-          const hit = p.expenses.find((x) => x.id === target.item.id);
-          if (hit) {
-            hit.name = cleanName;
-            hit.amount = amtVal;
-            hit.weeklyAmount = weeklyVal;
-            hit.formula = weeklyVal !== null ? `=${weeklyVal}*52/12` : hit.linked ? hit.formula : null;
-            hit.category = catVal;
-            hit.account = acctVal;
+        const p = draft.people[target.personIndex];
+        if (target.kind === 'allowance') {
+          p.monthlySpendingAllowance = parsedNum;
+        } else if (target.kind === 'income') {
+          const item = p.incomeItems.find((entry) => entry.id === target.item.id);
+          if (item) {
+            item.name = cleanName;
+            if (!amountReadOnly) item.amount = parsedNum;
           }
-          if (catVal && !p.categories.includes(catVal)) p.categories.push(catVal);
-        }, [op]);
-      } else if (target.kind === 'addExpense') {
-        const cleanName = name.trim();
-        if (!cleanName) {
-          setError('Expense name is required.');
-          setSaving(false);
-          return;
-        }
-        const weeklyVal = isWeekly ? parsedNum : null;
-        const amtVal = isWeekly ? (parsedNum * 52) / 12 : parsedNum;
-        const catVal = person?.layout === 'compact' ? null : category;
-        const acctVal = person?.layout === 'detailed' ? account : null;
-        const op: MutationOp = {
-          type: 'addExpense',
-          personIndex: target.personIndex,
-          name: cleanName,
-          amount: amtVal,
-          weeklyAmount: weeklyVal,
-          category: catVal,
-          account: acctVal,
-        };
-        await applyEdit((draft) => {
-          const p = draft.people[target.personIndex];
-          p.expenses.push({
-            id: `temp-exp-${Date.now()}`,
-            row: -1,
+        } else if (target.kind === 'expense' || target.kind === 'addExpense') {
+          const weeklyAmount = isWeekly ? parsedNum : null;
+          const amount = isWeekly ? parsedNum * 52 / 12 : parsedNum;
+          const fields = {
             name: cleanName,
-            amount: amtVal,
-            formula: weeklyVal !== null ? `=${weeklyVal}*52/12` : null,
-            weeklyAmount: weeklyVal,
-            category: catVal,
-            account: acctVal,
-            linked: false,
-            linkedTarget: null,
-          });
-          if (catVal && !p.categories.includes(catVal)) p.categories.push(catVal);
-        }, [op]);
-      } else if (target.kind === 'subItem') {
-        const cleanName = name.trim();
-        if (!cleanName) {
-          setError('Name is required.');
-          setSaving(false);
-          return;
-        }
-        const op: MutationOp = {
-          type: 'updateSubItem',
-          personIndex: target.personIndex,
-          section: target.section,
-          row: target.item.row,
-          name: cleanName,
-          amount: parsedNum,
-        };
-        await applyEdit((draft) => {
-          const p = draft.people[target.personIndex];
-          const list = target.section === 'insurance' ? p.insuranceItems : p[target.section];
-          const hit = list.find((x) => x.id === target.item.id);
-          if (hit) {
-            hit.name = cleanName;
-            hit.amount = parsedNum;
+            category: p.layout === 'compact' ? null : category,
+            account: p.layout === 'detailed' ? account : null,
+          };
+          const amountFields = { weeklyAmount, amount, formula: weeklyAmount === null ? null : `=${weeklyAmount}*52/12` };
+          if (target.kind === 'expense') {
+            const item = p.expenses.find((entry) => entry.id === target.item.id);
+            if (item) {
+              Object.assign(item, fields);
+              if (!amountReadOnly && (item.weeklyAmount !== weeklyAmount ||
+              (weeklyAmount === null && parsedNum !== Number(item.amount.toFixed(2))))) Object.assign(item, amountFields);
+            }
+          } else {
+            p.expenses.push({ ...fields, ...amountFields, id: crypto.randomUUID(), row: -1, linked: false, linkedTarget: null });
           }
-        }, [op]);
-      } else if (target.kind === 'addSubItem') {
-        const cleanName = name.trim();
-        if (!cleanName) {
-          setError('Name is required.');
-          setSaving(false);
-          return;
-        }
-        const op: MutationOp = {
-          type: 'addSubItem',
-          personIndex: target.personIndex,
-          section: target.section,
-          name: cleanName,
-          amount: parsedNum,
-        };
-        await applyEdit((draft) => {
-          const p = draft.people[target.personIndex];
+          if (fields.category && !p.categories.includes(fields.category)) p.categories.push(fields.category);
+        } else {
           const list = target.section === 'insurance' ? p.insuranceItems : p[target.section];
-          list.push({ id: `temp-sub-${Date.now()}`, row: -1, name: cleanName, amount: parsedNum });
-        }, [op]);
-      }
+          if (target.kind === 'addSubItem') {
+            list.push({ id: crypto.randomUUID(), row: -1, name: cleanName, amount: parsedNum });
+          } else {
+            const item = list.find((entry) => entry.id === target.item.id);
+            if (item) {
+              item.name = cleanName;
+              if (!amountReadOnly) item.amount = parsedNum;
+            }
+          }
+        }
+      }, openedFrom);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Save failed.');
+      setError(err instanceof Error ? err.message : 'The save could not finish.');
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
+    if (saving || !canSubmit || amountReadOnly) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
       return;
@@ -293,42 +198,26 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
     setSaving(true);
     setError(null);
     try {
-      if (target.kind === 'expense') {
-        const op: MutationOp = {
-          type: 'deleteExpense',
-          personIndex: target.personIndex,
-          row: target.item.row,
-        };
-        await applyEdit((draft) => {
+      await applyEdit((draft) => {
+        if (target.kind === 'expense') {
           const p = draft.people[target.personIndex];
-          p.expenses = p.expenses.filter((x) => x.id !== target.item.id);
-        }, [op]);
-      } else if (target.kind === 'subItem') {
-        const op: MutationOp = {
-          type: 'deleteSubItem',
-          personIndex: target.personIndex,
-          section: target.section,
-          row: target.item.row,
-        };
-        await applyEdit((draft) => {
+          p.expenses = p.expenses.filter((item) => item.id !== target.item.id);
+        } else if (target.kind === 'subItem') {
           const p = draft.people[target.personIndex];
-          if (target.section === 'insurance') {
-            p.insuranceItems = p.insuranceItems.filter((x) => x.id !== target.item.id);
-          } else {
-            p[target.section] = p[target.section].filter((x) => x.id !== target.item.id);
-          }
-        }, [op]);
-      }
+          if (target.section === 'insurance') p.insuranceItems = p.insuranceItems.filter((item) => item.id !== target.item.id);
+          else p[target.section] = p[target.section].filter((item) => item.id !== target.item.id);
+        }
+      }, openedFrom);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Delete failed.');
+      setError(err instanceof Error ? err.message : 'The deletion could not finish.');
       setSaving(false);
     }
   };
 
   const isExpenseForm = target.kind === 'expense' || target.kind === 'addExpense';
   const canDelete =
-    (target.kind === 'expense' && !target.item.linked) || target.kind === 'subItem';
+    !amountReadOnly && ((target.kind === 'expense' && !target.item.linked) || target.kind === 'subItem');
   const showNameField =
     target.kind === 'expense' ||
     target.kind === 'addExpense' ||
@@ -366,19 +255,13 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
   );
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full md:max-w-md surface-card rounded-t-3xl md:rounded-3xl p-5 pb-safe max-h-[90dvh] overflow-y-auto animate-sheet-up shadow-2xl"
-      >
+    <ModalSheet titleId="edit-title" onClose={onClose} busy={saving}
+      className="sheet-panel surface-card rounded-t-3xl md:rounded-3xl p-5 shadow-2xl">
         <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-3 md:hidden" />
 
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h2 className="text-base font-bold tracking-tight">{title}</h2>
+            <h2 id="edit-title" className="text-base font-bold tracking-tight">{title}</h2>
             {sandboxActive && (
               <p className="text-[11px] font-medium text-amber-500 dark:text-amber-400">
                 What-If Sandbox — won&apos;t touch live sheet until saved
@@ -388,6 +271,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             aria-label="Close editor"
             className="w-9 h-9 rounded-full surface-elevated flex items-center justify-center text-slate-400 hover:text-slate-100 cursor-pointer"
           >
@@ -395,11 +279,13 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="space-y-4">
+        <form onSubmit={handleSave}>
+          <fieldset disabled={saving} className="space-y-4">
           {showNameField && (
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-500 dark:text-slate-400">Name</label>
+              <label htmlFor="edit-name" className="text-xs font-medium text-slate-500 dark:text-slate-400">Name</label>
               <input
+                id="edit-name"
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -412,7 +298,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
           {/* Amount + optional Weekly/Monthly toggle */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              <label htmlFor="edit-amount" className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 {target.kind === 'sharedBill' && target.subtitle
                   ? target.subtitle
                   : isWeekly
@@ -423,7 +309,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
                     : 'Annual Amount ($/yr)'
                   : 'Monthly Amount ($)'}
               </label>
-              {isExpenseForm && (
+              {isExpenseForm && !amountReadOnly && (
                 <div className="inline-flex p-0.5 rounded-xl surface-elevated text-[11px]">
                   <button
                     type="button"
@@ -457,7 +343,10 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
               )}
             </div>
             <input
+              id="edit-amount"
               type="number"
+              readOnly={amountReadOnly}
+              required={!amountReadOnly}
               step="0.01"
               inputMode="decimal"
               value={amountStr}
@@ -465,6 +354,11 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
               placeholder="0.00"
               className="w-full rounded-2xl surface-elevated px-4 py-3 text-lg font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500/50"
             />
+            {!amountReadOnly && target.kind !== 'allowance' && target.kind !== 'sharedBill' && (
+              <button type="button" aria-label="Change amount sign" className="surface-elevated text-xs px-2 py-1 rounded-lg"
+                onClick={() => setAmountStr(amountStr.startsWith('-') ? amountStr.slice(1) : amountStr ? '-' + amountStr : '')}>±</button>
+            )}
+            {amountReadOnly && <p className="text-xs">The spreadsheet controls this amount.</p>}
             {isWeekly && Number.isFinite(parsedNum) && (
               <p className="text-xs text-sky-500 dark:text-sky-400 tabular-nums">
                 Saves as formula <code className="font-mono">={parsedNum}*52/12</code> ({fmtCurrency(monthlyPreview)}/mo)
@@ -524,12 +418,13 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
           {isExpenseForm && otherPeople.length > 0 && (
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Reimbursement Tag (auto-updates Net Settlements)
+                Payee for reimbursement
               </label>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => handlePayeeSelect(null)}
+                  onClick={() => setPayee(null)}
+                  aria-pressed={payee === null}
                   className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer ${
                     payee === null
                       ? 'bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-950'
@@ -542,7 +437,8 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
                   <button
                     key={other}
                     type="button"
-                    onClick={() => handlePayeeSelect(other)}
+                    onClick={() => setPayee(other)}
+                    aria-pressed={payee === other}
                     className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer ${
                       payee === other
                         ? 'bg-violet-500 text-white'
@@ -556,17 +452,28 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
             </div>
           )}
 
-          {error && (
-            <div className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2 text-xs text-rose-500 dark:text-rose-300">
+          {stale && <p role="status" className="text-xs">The sheet changed. Reopen this editor from the current budget.</p>}
+          {error && !stale && (
+            <div role="alert" className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2 text-xs text-rose-500 dark:text-rose-300">
               {error}
             </div>
           )}
 
+          {syncNotice && <p role="status" className="text-xs">{syncNotice}</p>}
+          {(syncStatus === 'unknown' || syncStatus === 'error') && (
+            <button type="button" className="underline text-sm" onClick={async () => {
+              const result = await refreshNow();
+              if (result === 'committed') onClose();
+              else if (result) setError(null);
+            }}>
+              {syncStatus === 'unknown' ? 'Check previous save' : 'Refresh sheet'}
+            </button>
+          )}
           <div className="flex items-center gap-2 pt-2">
             {canDelete && (
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !canSubmit}
                 onClick={handleDelete}
                 className={`min-h-[48px] px-4 rounded-2xl font-semibold text-sm flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   confirmDelete
@@ -580,15 +487,15 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, onClos
             )}
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || !canSubmit}
               className="flex-1 min-h-[48px] rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-              {sandboxActive ? 'Apply to Sandbox' : 'Save to Sheet'}
+              {sandboxActive ? 'Apply to Sandbox' : config?.mode === 'demo' ? 'Apply to demo' : 'Save to Sheet'}
             </button>
           </div>
+          </fieldset>
         </form>
-      </div>
-    </div>
+    </ModalSheet>
   );
 };

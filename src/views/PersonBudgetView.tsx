@@ -145,7 +145,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
           <span className={`w-3 h-3 rounded-full ${accent.dot}`} />
           <h2 className="text-lg sm:text-xl font-bold tracking-tight">{person.name}&apos;s Budget</h2>
         </div>
-        {person.totalIncome > 0 && (
+        {person.layout !== 'compact' && (
           <div className="inline-flex p-1 rounded-xl surface-card text-xs font-semibold">
             {(['monthly', 'weekly', 'biweekly'] as const).map((c) => (
               <button
@@ -165,7 +165,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
 
       {/* Hero KPI Grid */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {person.totalIncome > 0 && (
+        {rawPerson.incomeItems.length > 0 && (
           <button
             type="button"
             onClick={() => {
@@ -199,7 +199,7 @@ export const PersonBudgetView: React.FC<PersonBudgetViewProps> = ({
           )}
         </div>
 
-        {person.totalIncome > 0 && (
+        {person.layout !== 'compact' && (
           <div className="surface-card rounded-3xl p-4">
             <div className="text-xs text-slate-500 dark:text-slate-400">
               Left Over ({cadence === 'monthly' ? 'Mo' : cadence === 'weekly' ? 'Wk' : '2Wk'})

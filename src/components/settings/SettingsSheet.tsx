@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Check, Copy, LogOut, Monitor, Moon, RefreshCw, Sun, Trash2, X } from 'lucide-react';
+import { Check, Copy, LogOut, Monitor, Moon, RefreshCw, Sun, X } from 'lucide-react';
 import type { TabId, ThemeMode } from '../../engine/types';
 import { useBudget } from '../../store/budgetStore';
+import { ModalSheet } from '../layout/ModalSheet';
 import { fmtRelativeTime } from '../../utils/format';
 
 interface SettingsSheetProps {
@@ -18,11 +19,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
     setDefaultTab,
     lastSyncedAt,
     refreshNow,
-    clearCache,
+    syncStatus,
+    sandboxDiff,
     disconnect,
     generateSetupLink,
   } = useBudget();
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
 
   if (!open || !activeDoc) return null;
 
@@ -30,28 +33,23 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
 
   const handleCopyLink = async () => {
     if (!setupLink) return;
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(setupLink);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // fallback ignored
+      setCopyError(true);
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full md:max-w-md surface-card rounded-t-3xl md:rounded-3xl p-5 pb-safe max-h-[88dvh] overflow-y-auto space-y-5 animate-sheet-up shadow-2xl"
-      >
+    <ModalSheet titleId="settings-title" onClose={onClose}
+      className="sheet-panel surface-card rounded-t-3xl md:rounded-3xl p-5 space-y-5 shadow-2xl">
         <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto md:hidden" />
 
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold tracking-tight">Settings &amp; Sync</h2>
+          <h2 id="settings-title" className="text-base font-bold tracking-tight">Settings &amp; Sync</h2>
           <button
             type="button"
             onClick={onClose}
@@ -139,20 +137,14 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
             <button
               type="button"
               onClick={() => void refreshNow()}
+              disabled={syncStatus === 'syncing' || syncStatus === 'saving'}
               className="flex-1 min-h-[40px] rounded-xl surface-card text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Refresh Now
-            </button>
-            <button
-              type="button"
-              onClick={clearCache}
-              className="min-h-[40px] px-3 rounded-xl surface-card text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Clear Cache
+              {syncStatus === 'unknown' ? 'Check previous save' : 'Refresh now'}
             </button>
           </div>
+          {copyError && setupLink && <label className="block text-sm">Copy setup URL<input readOnly value={setupLink} className="w-full surface-card px-2 py-1" /></label>}
           {setupLink && (
             <button
               type="button"
@@ -160,7 +152,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
               className="w-full min-h-[42px] rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? 'Setup Link Copied!' : 'Copy iPhone Setup Link (No PIN)'}
+              {copied ? 'Setup Link Copied!' : 'Copy iPhone setup link'}
             </button>
           )}
         </div>
@@ -168,6 +160,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
         <button
           type="button"
           onClick={() => {
+            if (sandboxDiff.ops.length && !window.confirm('Disconnect and discard the What-If draft?')) return;
             disconnect();
             onClose();
           }}
@@ -176,7 +169,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({ open, onClose }) =
           <LogOut className="w-4 h-4" />
           {config?.mode === 'live' ? 'Disconnect & Lock' : 'Exit Demo / Connect Live Sheet'}
         </button>
-      </div>
-    </div>
+    </ModalSheet>
   );
 };

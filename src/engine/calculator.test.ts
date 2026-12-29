@@ -113,3 +113,54 @@ describe('buildSandboxDiff', () => {
     expect(diff.summaries.length).toBe(5);
   });
 });
+
+describe('household finance regressions', () => {
+  it('keeps a zero-income deficit in person and combined cash flow', () => {
+    const doc = createDemoBudget();
+    doc.people[1].incomeItems[0].amount = 0;
+    const result = computeBudget(doc);
+    expect(result.people[1].leftOver).toBeCloseTo(-3005.49);
+    expect(result.people[1].leftOverAfterAllowance).toBeCloseTo(-3455.49);
+    expect(result.combined.leftOver).toBeCloseTo(-964.99);
+    expect(result.combined.afterAllowance).toBeCloseTo(-1414.99);
+  });
+
+  it('assigns one payee only and sums the amounts from displayed payable cents', () => {
+    const doc = createDemoBudget();
+    const example = { ...doc.people[0].expenses[0], linked: false, linkedTarget: null };
+    doc.people.forEach((person) => { person.expenses = []; person.insuranceItems = []; });
+    doc.people[1].name = 'Ann';
+    doc.people[0].expenses = [
+      { ...example, name: 'Annual fee', amount: 50, weeklyAmount: null },
+      { ...example, name: 'Ann supplies (Pay Taylor)', amount: 25, weeklyAmount: 10 },
+      { ...example, name: 'Food (Pay Ann)', amount: 25, weeklyAmount: 10 },
+    ];
+    const { settlements, people } = computeBudget(doc);
+    expect(people[0].owedByTarget.Ann).toBeCloseTo(43.333333);
+    expect(people[0].owedByTarget.Taylor).toBeCloseTo(43.333333);
+    expect(settlements.transfers.map(({ fromIndex, toIndex, amount }) => [fromIndex, toIndex, amount]))
+      .toEqual([[0, 1, 43.33], [0, 2, 43.33]]);
+    expect(settlements.positions.map(({ netPosition }) => netPosition)).toEqual([-86.66, 43.33, 43.33]);
+    expect(settlements.totalNetCheck).toBe(0);
+  });
+
+  it('ceilings the exact mortgage sum and assigns each shared cent once', () => {
+    const doc = createDemoBudget();
+    Object.assign(doc.sharedBills, {
+      firstLoan: 2150, secondLoan: 520.22, extraMortgage: 240.78, propertyTaxesMonthly: 1200.01,
+    });
+    const { shared } = computeBudget(doc);
+    expect(shared.totalMortgage).toBe(2911);
+    expect(shared.totalSharesMortgage).toBeCloseTo(2911, 9);
+    expect(shared.shares.map(({ taxes }) => taxes)).toEqual([400, 400, 400.01]);
+  });
+
+  it('lists the actual account change and omits unchanged fields from an update', () => {
+    const base = createDemoBudget();
+    const draft = structuredClone(base);
+    draft.people[0].expenses[5].account = 'Tax';
+    const diff = buildSandboxDiff(base, draft);
+    expect(diff.ops).toEqual([{ type: 'updateExpense', personIndex: 0, row: 29, account: 'Tax' }]);
+    expect(diff.summaries[0]).toContain('Account Mortgage → Tax');
+  });
+});

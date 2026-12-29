@@ -46,9 +46,20 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
     // Income updates
     dp.incomeItems.forEach((di) => {
       const li = lp.incomeItems.find((x) => x.id === di.id);
-      if (li && (Math.abs(li.amount - di.amount) > 0.0001 || li.name !== di.name)) {
-        updateOps.push({ type: 'updateIncome', personIndex: idx, row: li.row, name: di.name, amount: di.amount });
-        summaries.push(`${dp.name}: ${di.name} ${fmt(li.amount)} → ${fmt(di.amount)}`);
+      if (!li) return;
+      const changes: string[] = [];
+      const op: Extract<MutationOp, { type: 'updateIncome' }> = { type: 'updateIncome', personIndex: idx, row: li.row };
+      if (li.name !== di.name) {
+        op.name = di.name;
+        changes.push(`Name ${li.name} → ${di.name}`);
+      }
+      if (li.amount !== di.amount) {
+        op.amount = di.amount;
+        changes.push(`Amount ${fmt(li.amount)} → ${fmt(di.amount)}`);
+      }
+      if (changes.length) {
+        updateOps.push(op);
+        summaries.push(`${dp.name}: ${li.name} · ${changes.join(', ')}`);
       }
     });
 
@@ -78,26 +89,30 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
           summary: `${dp.name}: Delete "${le.name}" (${fmt(le.amount)})`,
         });
       } else {
-        const changed =
-          le.name !== de.name ||
-          Math.abs(le.amount - de.amount) > 0.0001 ||
-          le.weeklyAmount !== de.weeklyAmount ||
-          le.category !== de.category ||
-          le.account !== de.account;
-        if (changed) {
-          updateOps.push({
-            type: 'updateExpense',
-            personIndex: idx,
-            row: le.row,
-            name: de.name,
-            amount: de.amount,
-            weeklyAmount: de.weeklyAmount,
-            category: de.category,
-            account: de.account,
-          });
-          const amtLabel =
-            de.weeklyAmount !== null ? `${fmt(de.weeklyAmount)}/wk` : fmt(de.amount);
-          summaries.push(`${dp.name}: Update "${de.name}" → ${amtLabel}`);
+        const changes: string[] = [];
+        const op: Extract<MutationOp, { type: 'updateExpense' }> = { type: 'updateExpense', personIndex: idx, row: le.row };
+        if (le.name !== de.name) {
+          op.name = de.name;
+          changes.push(`Name ${le.name} → ${de.name}`);
+        }
+        if (Math.abs(le.amount - de.amount) > 0.0001 || le.weeklyAmount !== de.weeklyAmount) {
+          op.amount = de.amount;
+          op.weeklyAmount = de.weeklyAmount;
+          const from = le.weeklyAmount === null ? `${fmt(le.amount)}/mo` : `${fmt(le.weeklyAmount)}/wk`;
+          const to = de.weeklyAmount === null ? `${fmt(de.amount)}/mo` : `${fmt(de.weeklyAmount)}/wk`;
+          changes.push(`Amount ${from} → ${to}`);
+        }
+        if (le.category !== de.category) {
+          op.category = de.category;
+          changes.push(`Category ${le.category ?? 'None'} → ${de.category ?? 'None'}`);
+        }
+        if (le.account !== de.account) {
+          op.account = de.account;
+          changes.push(`Account ${le.account ?? 'None'} → ${de.account ?? 'None'}`);
+        }
+        if (changes.length) {
+          updateOps.push(op);
+          summaries.push(`${dp.name}: ${le.name} · ${changes.join(', ')}`);
         }
       }
     });
@@ -115,7 +130,7 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
             category: de.category,
             account: de.account,
           },
-          summary: `${dp.name}: Add "${de.name}" (${amtLabel})`,
+          summary: `${dp.name}: Add "${de.name}" (${[amtLabel, de.category, de.account].filter(Boolean).join(', ')})`,
         });
       }
     });
@@ -141,16 +156,23 @@ export function buildSandboxDiff(live: BudgetDocument, draft: BudgetDocument): S
             op: { type: 'deleteSubItem', personIndex: idx, section: key, row: li.row },
             summary: `${dp.name} (${label}): Delete "${li.name}"`,
           });
-        } else if (li.name !== di.name || Math.abs(li.amount - di.amount) > 0.0001) {
-          updateOps.push({
-            type: 'updateSubItem',
-            personIndex: idx,
-            section: key,
-            row: li.row,
-            name: di.name,
-            amount: di.amount,
-          });
-          summaries.push(`${dp.name} (${label}): "${di.name}" → ${fmt(di.amount)}`);
+        } else {
+          const changes: string[] = [];
+          const op: Extract<MutationOp, { type: 'updateSubItem' }> = {
+            type: 'updateSubItem', personIndex: idx, section: key, row: li.row,
+          };
+          if (li.name !== di.name) {
+            op.name = di.name;
+            changes.push(`Name ${li.name} → ${di.name}`);
+          }
+          if (li.amount !== di.amount) {
+            op.amount = di.amount;
+            changes.push(`Amount ${fmt(li.amount)} → ${fmt(di.amount)}`);
+          }
+          if (changes.length) {
+            updateOps.push(op);
+            summaries.push(`${dp.name} (${label}): ${li.name} · ${changes.join(', ')}`);
+          }
         }
       });
 

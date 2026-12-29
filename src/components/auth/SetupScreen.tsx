@@ -1,29 +1,36 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, KeyRound, Link2, Loader2, ShieldCheck, Sparkles } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Link2, Loader2, Sparkles } from 'lucide-react';
+import { deploymentId, validDeviceKey } from '../../api/sheetsClient';
 import { useBudget } from '../../store/budgetStore';
 
 export const SetupScreen: React.FC = () => {
-  const { connectLive, startDemo, setupPrefillUrl } = useBudget();
+  const { connectLive, startDemo, setupPrefillUrl, syncError } = useBudget();
   const [url, setUrl] = useState(setupPrefillUrl);
-  const [pin, setPin] = useState('');
-  const [showPin, setShowPin] = useState(false);
+  const [key, setKey] = useState('');
+  const [trusted, setTrusted] = useState(false);
+  const [ownerDeployment, setOwnerDeployment] = useState('');
+  const destination = deploymentId(url);
+  const needsOwnerId = !!setupPrefillUrl;
+  const deploymentVerified = !!destination && (needsOwnerId ? ownerDeployment.trim() === destination : trusted);
+  const [showKey, setShowKey] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!url.trim().startsWith('https://')) {
-      setError('Enter your Apps Script Web App URL starting with https://');
+    if (!deploymentVerified) {
+      setError('Verify the Apps Script deployment with your workbook owner first.');
       return;
     }
-    if (!pin.trim()) {
-      setError('Enter your household PIN.');
+    if (!validDeviceKey(key.trim())) {
+      setError('Enter the device key provided by your workbook owner.');
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      await connectLive(url.trim(), pin.trim());
+      await connectLive(url.trim(), key.trim());
+      setKey('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect to Google Sheets.');
     } finally {
@@ -47,56 +54,67 @@ export const SetupScreen: React.FC = () => {
         </div>
 
         <form onSubmit={handleConnect} className="surface-card rounded-3xl p-6 space-y-4 shadow-xl shadow-black/20">
-          {setupPrefillUrl && (
-            <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-600 dark:text-emerald-300 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Sheet endpoint pre-filled from setup link. Enter your PIN to unlock.</span>
-            </div>
-          )}
-
           <div className="space-y-1.5">
-            <label className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <label htmlFor="bridge-url" className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <Link2 className="w-3.5 h-3.5" />
               Apps Script Web App URL
             </label>
             <input
+              id="bridge-url"
               type="url"
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => { setUrl(e.target.value); setTrusted(false); }}
               placeholder="https://script.google.com/macros/s/.../exec"
               autoComplete="off"
               className="w-full rounded-2xl surface-elevated px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/50"
             />
           </div>
 
+          {needsOwnerId ? (
+            <label className="block text-sm">
+              Deployment ID from your workbook owner
+              <input className="mt-1 w-full rounded-xl surface-elevated px-3 py-2" value={ownerDeployment}
+                onChange={(event) => setOwnerDeployment(event.target.value)} autoCapitalize="none" spellCheck={false} />
+            </label>
+          ) : (
+            <label className="flex gap-2 text-sm">
+              <input type="checkbox" checked={trusted} onChange={(event) => setTrusted(event.target.checked)} />
+              I copied this deployment URL from my workbook owner or Apps Script.
+            </label>
+          )}
+
           <div className="space-y-1.5">
-            <label className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <label htmlFor="device-key" className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <KeyRound className="w-3.5 h-3.5" />
-              Household PIN
+              Device key
             </label>
             <div className="relative">
               <input
-                type={showPin ? 'text' : 'password'}
-                value={pin}
-                onChange={(e) => setPin(e.target.value)}
-                placeholder="Enter shared PIN"
-                autoComplete="current-password"
+                id="device-key"
+                type={showKey ? 'text' : 'password'}
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                placeholder="Enter device key"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                disabled={!deploymentVerified}
                 className="w-full rounded-2xl surface-elevated px-4 py-3 pr-12 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/50"
               />
               <button
                 type="button"
-                onClick={() => setShowPin((s) => !s)}
-                aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                onClick={() => setShowKey((s) => !s)}
+                aria-label={showKey ? 'Hide device key' : 'Show device key'}
                 className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-200"
               >
-                {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
-          {error && (
-            <div className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-500 dark:text-rose-300">
-              {error}
+          {(error || syncError) && (
+            <div role="alert" className="rounded-2xl bg-rose-500/12 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-500 dark:text-rose-300">
+              {error || syncError}
             </div>
           )}
 
@@ -129,7 +147,7 @@ export const SetupScreen: React.FC = () => {
         </form>
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed px-2">
-          Your credentials stay on this device only. Zero personal budget data is stored in this web app.
+          The app sends your device key to the verified deployment. The key and budget stay in memory until you close or disconnect. An interrupted save leaves only its recovery ID and deployment URL in this tab’s session storage.
         </p>
       </div>
     </div>

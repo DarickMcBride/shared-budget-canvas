@@ -4,14 +4,21 @@ import { deploymentId, validDeviceKey } from '../../api/sheetsClient';
 import { useBudget } from '../../store/budgetStore';
 
 export const SetupScreen: React.FC = () => {
-  const { connectLive, startDemo, setupPrefillUrl, syncError } = useBudget();
-  const [url, setUrl] = useState(setupPrefillUrl);
+  const { connectLive, startDemo, setupPrefillUrl, savedBridgeUrl, forgetSavedBridgeUrl, syncError } = useBudget();
+  const incomingSetupUrl = setupPrefillUrl && setupPrefillUrl !== savedBridgeUrl ? setupPrefillUrl : '';
+  const [url, setUrl] = useState(() => incomingSetupUrl || savedBridgeUrl);
+  const [editingUrl, setEditingUrl] = useState(() => !savedBridgeUrl || !!incomingSetupUrl);
   const [key, setKey] = useState('');
   const [trusted, setTrusted] = useState(false);
   const [ownerDeployment, setOwnerDeployment] = useState('');
-  const destination = deploymentId(url);
-  const needsOwnerId = !!setupPrefillUrl;
-  const deploymentVerified = !!destination && (needsOwnerId ? ownerDeployment.trim() === destination : trusted);
+  const trimmedUrl = url.trim();
+  const destination = deploymentId(trimmedUrl);
+  const usingSavedUrl = !!savedBridgeUrl && !incomingSetupUrl && trimmedUrl === savedBridgeUrl;
+  const needsOwnerId = !!incomingSetupUrl && trimmedUrl === incomingSetupUrl;
+  const deploymentVerified = !!destination && (
+    usingSavedUrl ? true : needsOwnerId ? ownerDeployment.trim() === destination : trusted
+  );
+  const looksLikeSheetUrl = /^https?:\/\/docs\.google\.com\/spreadsheets\//i.test(trimmedUrl);
   const [showKey, setShowKey] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,8 +36,7 @@ export const SetupScreen: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      await connectLive(url.trim(), key.trim());
-      setKey('');
+      await connectLive(trimmedUrl, key.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect to Google Sheets.');
     } finally {
@@ -53,24 +59,78 @@ export const SetupScreen: React.FC = () => {
           </div>
         </div>
 
-        <form onSubmit={handleConnect} className="surface-card rounded-3xl p-6 space-y-4 shadow-xl shadow-black/20">
+        <form onSubmit={handleConnect} autoComplete="on" className="surface-card rounded-3xl p-6 space-y-4 shadow-xl shadow-black/20">
           <div className="space-y-1.5">
-            <label htmlFor="bridge-url" className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5" />
-              Apps Script Web App URL
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="bridge-url" className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5" />
+                Apps Script Web App URL
+              </label>
+              {savedBridgeUrl && !incomingSetupUrl && (
+                editingUrl ? (
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUrl(savedBridgeUrl);
+                        setEditingUrl(false);
+                        setTrusted(false);
+                        setError(null);
+                      }}
+                      className="text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 font-medium cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        forgetSavedBridgeUrl();
+                        setUrl('');
+                        setTrusted(false);
+                        setError(null);
+                      }}
+                      className="text-rose-500 hover:text-rose-400 font-medium cursor-pointer"
+                    >
+                      Forget
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">Saved on this device</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingUrl(true)}
+                      className="text-sky-600 dark:text-sky-400 hover:underline font-medium cursor-pointer"
+                    >
+                      Change
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
             <input
               id="bridge-url"
+              name="username"
               type="url"
               value={url}
+              readOnly={!editingUrl}
               onChange={(e) => { setUrl(e.target.value); setTrusted(false); }}
               placeholder="https://script.google.com/macros/s/.../exec"
-              autoComplete="off"
-              className="w-full rounded-2xl surface-elevated px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              className={`w-full rounded-2xl surface-elevated px-4 py-3 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/50 ${
+                !editingUrl ? 'opacity-80 text-xs truncate' : ''
+              }`}
             />
+            {looksLikeSheetUrl && (
+              <p className="text-xs text-amber-600 dark:text-amber-300 leading-relaxed">
+                Use the Apps Script Web App URL (https://script.google.com/macros/s/.../exec) from Extensions → Apps Script → Deploy, not the Google Sheets link.
+              </p>
+            )}
           </div>
 
-          {needsOwnerId ? (
+          {!usingSavedUrl && (needsOwnerId ? (
             <label className="block text-sm">
               Deployment ID from your workbook owner
               <input className="mt-1 w-full rounded-xl surface-elevated px-3 py-2" value={ownerDeployment}
@@ -81,7 +141,7 @@ export const SetupScreen: React.FC = () => {
               <input type="checkbox" checked={trusted} onChange={(event) => setTrusted(event.target.checked)} />
               I copied this deployment URL from my workbook owner or Apps Script.
             </label>
-          )}
+          ))}
 
           <div className="space-y-1.5">
             <label htmlFor="device-key" className="text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
@@ -91,11 +151,12 @@ export const SetupScreen: React.FC = () => {
             <div className="relative">
               <input
                 id="device-key"
+                name="password"
                 type={showKey ? 'text' : 'password'}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
                 placeholder="Enter device key"
-                autoComplete="off"
+                autoComplete="current-password"
                 autoCapitalize="none"
                 spellCheck={false}
                 disabled={!deploymentVerified}
@@ -147,7 +208,7 @@ export const SetupScreen: React.FC = () => {
         </form>
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-400 leading-relaxed px-2">
-          The app sends your device key to the verified deployment. The key and budget stay in memory until you close or disconnect. An interrupted save leaves only its recovery ID and deployment URL in this tab’s session storage.
+          After you connect, this browser remembers only the verified deployment URL. Your device key and budget stay in memory until you close or disconnect, and your password manager (such as iCloud Keychain) can save and autofill the key. An interrupted save leaves only its recovery ID and deployment URL in this tab’s session storage.
         </p>
       </div>
     </div>

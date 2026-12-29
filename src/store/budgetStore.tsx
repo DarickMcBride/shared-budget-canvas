@@ -7,6 +7,7 @@ import type { BudgetDocument, ComputedBudget, MutationOp, TabId, ThemeMode } fro
 
 const PREFS_KEY = 'sb_prefs_v1';
 const PENDING_KEY = 'sb_pending_save_v2:';
+const SAVED_URL_KEY = 'sb_bridge_url_v2';
 
 interface Connection {
   mode: 'live' | 'demo';
@@ -29,6 +30,8 @@ interface Sandbox {
 interface BudgetContextValue {
   config: Pick<Connection, 'mode'> | null;
   setupPrefillUrl: string;
+  savedBridgeUrl: string;
+  forgetSavedBridgeUrl: () => void;
   prefs: { theme: ThemeMode; defaultTab: TabId };
   activeTab: TabId;
   setActiveTab: (tab: TabId) => void;
@@ -70,6 +73,23 @@ function readPrefs(): BudgetContextValue['prefs'] {
   return { theme: 'dark', defaultTab: 'household' };
 }
 
+export function readSavedBridgeUrl(): string {
+  try {
+    const saved = localStorage.getItem(SAVED_URL_KEY)?.trim() ?? '';
+    return deploymentId(saved) ? saved : '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeSavedBridgeUrl(url: string): void {
+  try {
+    const trimmed = url.trim();
+    if (deploymentId(trimmed)) localStorage.setItem(SAVED_URL_KEY, trimmed);
+    else localStorage.removeItem(SAVED_URL_KEY);
+  } catch { /* Storage may be disabled. */ }
+}
+
 function parseSetupHash(): string {
   try {
     const match = window.location.hash.match(/^#setup=([A-Za-z0-9_-]{1,512})$/);
@@ -102,6 +122,7 @@ const definiteRejections = new Set(['CONFIGURATION', 'ACCESS_DENIED', 'THROTTLED
 
 export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [setupPrefillUrl, setSetupPrefillUrl] = useState(parseSetupHash);
+  const [savedBridgeUrl, setSavedBridgeUrl] = useState(readSavedBridgeUrl);
   const [prefs, setPrefs] = useState(readPrefs);
   const [activeTab, setActiveTab] = useState<TabId>(() => prefs.defaultTab);
   const [config, setConfig] = useState<Connection | null>(null);
@@ -240,9 +261,11 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [config]);
 
   async function connectLive(url: string, key: string) {
-    if (!deploymentId(url) || !validDeviceKey(key)) throw new Error('Check the deployment URL and device key.');
+    const cleanUrl = url.trim();
+    const cleanKey = key.trim();
+    if (!deploymentId(cleanUrl) || !validDeviceKey(cleanKey)) throw new Error('Check the deployment URL and device key.');
     if (!navigator.onLine) throw new Error('Connect to the internet to unlock the workbook.');
-    const cfg: Connection = { mode: 'live', url, key };
+    const cfg: Connection = { mode: 'live', url: cleanUrl, key: cleanKey };
     replaceConnection(cfg);
     await refresh(cfg);
     if (connection.current !== cfg) return;
@@ -250,7 +273,16 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Keep the failed request out of the usable session. The setup form displays its error.
       connection.current = null;
       setConfig(null);
+    } else {
+      writeSavedBridgeUrl(cleanUrl);
+      setSavedBridgeUrl(cleanUrl);
+      setSetupPrefillUrl('');
     }
+  }
+
+  function forgetSavedBridgeUrl() {
+    writeSavedBridgeUrl('');
+    setSavedBridgeUrl('');
   }
 
   function startDemo() {
@@ -384,7 +416,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }
 
   return <BudgetContext.Provider value={{
-    config: config && { mode: config.mode }, setupPrefillUrl, prefs, activeTab, setActiveTab,
+    config: config && { mode: config.mode }, setupPrefillUrl, savedBridgeUrl, forgetSavedBridgeUrl, prefs, activeTab, setActiveTab,
     setTheme: (theme) => setPrefs((current) => ({ ...current, theme })),
     setDefaultTab: (defaultTab) => setPrefs((current) => ({ ...current, defaultTab })),
     liveDoc, activeDoc, sandboxBaseComputed, activeComputed, syncStatus, syncError, syncNotice,

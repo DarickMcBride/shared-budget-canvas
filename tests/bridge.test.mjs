@@ -913,4 +913,77 @@ describe('monthly-first Sheets bridge', () => {
     expect(book.allowance.get(2, 7).value).toBe(1100);
     expect(book.allowance.get(3, 7).value).toBe(175);
   });
+
+  it('tracks category slot exhaustion, allows reusing a newly created category, and rejects exceeding capacity with NO_SPACE', () => {
+    const book = monthlyFixture();
+    // Configure Morgan's allowance tab with two editable expense rows (5 and 6) and one empty category slot (row 10).
+    book.allowance.set(5, 1, 'Groceries');
+    book.allowance.set(5, 2, 20.5);
+    book.allowance.set(5, 3, 'Housing');
+    book.allowance.set(6, 1, 'Internet');
+    book.allowance.set(6, 2, 50);
+    book.allowance.set(6, 3, 'Housing');
+    book.allowance.set(7, 1, 'Total Expenses');
+    book.allowance.set(7, 2, 0, '=SUM(B2:B6)');
+    book.allowance.set(8, 1, 'Spending by Category');
+    book.allowance.set(8, 2, '');
+    book.allowance.set(9, 1, 'Housing');
+    book.allowance.set(9, 2, 0, '=SUMIF(C2:C6,A9,B2:B6)');
+    book.allowance.set(10, 1, '');
+    book.allowance.set(10, 2, 0, '=SUMIF(C2:C6,A10,B2:B6)');
+    book.allowance.set(11, 1, 'Total');
+    book.allowance.set(11, 2, 0, '=SUM(B9:B10)');
+    book.allowance.set(6, 7, 0, '=G3-B7');
+    book.allowance.set(13, 7, 0, '=SUMIF(A2:A6,"*Alex*",B2:B6)');
+    book.allowance.set(14, 7, 0, '=SUMIF(A2:A6,"*Taylor*",B2:B6)');
+
+    const initial = book.read();
+    expect(initial.people[1].categories).toEqual(['Housing']);
+    expect(initial.people[1].openSlots.categories).toBe(1);
+
+    // Assigning two distinct new categories in one batch exceeds the 1-slot capacity and writes nothing.
+    expect(book.post('batchMutate', batch(initial, [
+      { type: 'updateExpense', personIndex: 1, row: 5, category: 'Food' },
+      { type: 'updateExpense', personIndex: 1, row: 6, category: 'Debt' },
+    ])).error).toBe('NO_SPACE');
+    expect(book.calls).toHaveLength(0);
+
+    // Assigning Food consumes the single open category slot.
+    const assignedFood = book.post('batchMutate', batch(initial, [
+      { type: 'updateExpense', personIndex: 1, row: 5, category: 'Food' },
+    ]));
+    expect(assignedFood.ok, assignedFood.error).toBe(true);
+    expect(assignedFood.data.people[1].categories).toEqual(['Housing', 'Food']);
+    expect(assignedFood.data.people[1].openSlots.categories).toBe(0);
+
+    // Reusing Food on another expense succeeds with 0 open category slots.
+    const reusedFood = book.post('batchMutate', batch(assignedFood.data, [
+      { type: 'updateExpense', personIndex: 1, row: 6, category: 'Food' },
+    ]));
+    expect(reusedFood.ok, reusedFood.error).toBe(true);
+    expect(book.allowance.get(6, 3).value).toBe('Food');
+
+    // Assigning a second new category (Debt) fails with NO_SPACE and leaves row 6 unchanged.
+    expect(book.post('batchMutate', batch(reusedFood.data, [
+      { type: 'updateExpense', personIndex: 1, row: 6, category: 'Debt' },
+    ])).error).toBe('NO_SPACE');
+    expect(book.allowance.get(6, 3).value).toBe('Food');
+  });
+
+  it('allows an amount-only update on an existing monthly-first payee label without rewriting the name', () => {
+    const book = monthlyFixture();
+    book.allowance.set(5, 1, 'Phone for Taylor');
+    book.allowance.set(5, 2, 20.5);
+
+    const doc = book.read();
+    expect(computeBudget(doc).people[1].owedByTarget.Taylor).toBe(20.5);
+
+    const saved = book.post('batchMutate', batch(doc, [
+      { type: 'updateExpense', personIndex: 1, row: 5, amount: 35, weeklyAmount: null },
+    ]));
+    expect(saved.ok, saved.error).toBe(true);
+    expect(book.allowance.get(5, 1).value).toBe('Phone for Taylor');
+    expect(book.allowance.get(5, 2).value).toBe(35);
+    expect(computeBudget(saved.data).people[1].owedByTarget.Taylor).toBe(35);
+  });
 });

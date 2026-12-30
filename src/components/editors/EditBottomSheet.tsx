@@ -5,6 +5,7 @@ import type {
   BudgetDocument,
   ExpenseItem,
   IncomeItem,
+  PersonBudget,
   SharedBillField,
   SubItem,
   SubSectionType,
@@ -33,6 +34,105 @@ interface EditBottomSheetProps {
 function applyPayeeTag(name: string, payee: string | null): string {
   const base = name.replace(/ \(Pay [^()]+\)$/i, '').trim();
   return payee ? `${base} (Pay ${payee})` : base;
+}
+
+export const DEFAULT_CATEGORIES = [
+  'Housing',
+  'Food',
+  'Transportation',
+  'Bills & Services',
+  'Insurance',
+  'Subscriptions',
+  'Personal & Leisure',
+  'Debt',
+];
+
+export function getCategoryOptions(
+  person: Pick<PersonBudget, 'categories' | 'openSlots'> | null,
+  sandboxActive: boolean
+): string[] {
+  const existing = person?.categories || [];
+  if (!sandboxActive && person?.openSlots?.categories === 0) {
+    return existing;
+  }
+  const seen = new Set(existing.map((c) => c.toLowerCase()));
+  return [...existing, ...DEFAULT_CATEGORIES.filter((c) => !seen.has(c.toLowerCase()))];
+}
+
+export interface ExpenseLabelState {
+  name: string;
+  payee: string | null;
+}
+
+export function initExpenseLabelState(
+  itemName: string,
+  otherPeople: string[],
+  monthlyFirst: boolean
+): ExpenseLabelState {
+  const taggedPayee = detectPayeeName(itemName, otherPeople);
+  if (taggedPayee) {
+    return { name: applyPayeeTag(itemName, null), payee: taggedPayee };
+  }
+  if (monthlyFirst) {
+    const matched = monthlyPayee(itemName, otherPeople);
+    return { name: itemName, payee: matched ?? null };
+  }
+  return { name: itemName, payee: null };
+}
+
+export type ExpenseLabelResolution =
+  | { ok: true; cleanName: string }
+  | { ok: false; error: string };
+
+export function resolveExpenseLabel(params: {
+  name: string;
+  payee: string | null;
+  otherPeople: string[];
+  monthlyFirst: boolean;
+  existingName?: string;
+}): ExpenseLabelResolution {
+  const { name, payee, otherPeople, monthlyFirst, existingName } = params;
+  const baseName = name.trim();
+  if (!baseName) {
+    return { ok: false, error: 'Enter a name for this entry.' };
+  }
+  if (/\(pay\b/i.test(baseName)) {
+    return { ok: false, error: 'Use the payee buttons to add a reimbursement.' };
+  }
+
+  if (existingName !== undefined) {
+    const initial = initExpenseLabelState(existingName, otherPeople, monthlyFirst);
+    const unchanged = baseName === initial.name.trim() && payee === initial.payee;
+    if (unchanged) {
+      if (monthlyFirst) {
+        const existingMatch = monthlyPayee(existingName, otherPeople);
+        if (existingMatch !== payee) {
+          return {
+            ok: false,
+            error: 'This label matches both payees. Use distinct names in the workbook before saving this reimbursement.',
+          };
+        }
+      }
+      return { ok: true, cleanName: existingName };
+    }
+  }
+
+  if (monthlyFirst && monthlyPayee(baseName, otherPeople) !== null) {
+    return {
+      ok: false,
+      error: 'The sheet counts names anywhere in an expense as reimbursements. Remove the name and use the payee buttons.',
+    };
+  }
+
+  const proposedName = applyPayeeTag(baseName, payee);
+  if (monthlyFirst && monthlyPayee(proposedName, otherPeople) !== payee) {
+    return {
+      ok: false,
+      error: 'This label matches both payees. Use distinct names in the workbook before saving this reimbursement.',
+    };
+  }
+
+  return { ok: true, cleanName: proposedName };
 }
 
 export interface ExpenseAmountState {
@@ -106,63 +206,79 @@ export function applyExpenseAmountUpdate(
   }
 }
 
+function buildInitialEditorState(target: EditorTarget, openedFrom: BudgetDocument): {
+  name: string;
+  amountState: ExpenseAmountState;
+  category: string;
+  account: AccountType;
+  payee: string | null;
+} {
+  let name = '';
+  let amountState = createExpenseAmountState('', false, false);
+  let category = 'Bills & Services';
+  let account: AccountType = 'Mortgage';
+  let payee: string | null = null;
+
+  if (target.kind === 'sharedBill') {
+    name = target.label;
+    amountState = createExpenseAmountState(String(target.value), false, false);
+  } else if (target.kind === 'income') {
+    name = target.item.name;
+    amountState = createExpenseAmountState(String(target.item.amount), false, false);
+  } else if (target.kind === 'allowance') {
+    name = 'Monthly Spending Allowance';
+    amountState = createExpenseAmountState(String(target.amount), false, false);
+  } else if (target.kind === 'expense') {
+    const person = openedFrom.people[target.personIndex];
+    const others = openedFrom.people
+      .filter((p) => p.index !== target.personIndex)
+      .map((p) => p.name);
+    const initialLabel = initExpenseLabelState(target.item.name, others, openedFrom.monthlyFirst);
+    name = initialLabel.name;
+    payee = initialLabel.payee;
+    amountState =
+      target.item.weeklyAmount !== null
+        ? createExpenseAmountState(String(target.item.weeklyAmount), true, true)
+        : createExpenseAmountState(String(Number(target.item.amount.toFixed(2))), false, true);
+    category = target.item.category || person?.categories[0] || 'Bills & Services';
+    account = target.item.account || 'Mortgage';
+  } else if (target.kind === 'addExpense') {
+    const person = openedFrom.people[target.personIndex];
+    category = person?.categories[0] || 'Bills & Services';
+  } else if (target.kind === 'subItem') {
+    name = target.item.name;
+    amountState = createExpenseAmountState(String(target.item.amount), false, false);
+    account = target.item.account ?? 'Savings';
+  } else if (target.kind === 'addSubItem') {
+    account = 'Savings';
+  }
+
+  return { name, amountState, category, account, payee };
+}
+
 export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, openedFrom, onClose }) => {
   const { applyEdit, sandboxActive, canWrite, syncStatus, syncNotice, refreshNow, config, liveDoc } = useBudget();
-  const [name, setName] = useState('');
-  const [amountState, setAmountState] = useState<ExpenseAmountState>(() => createExpenseAmountState('', false, false));
+  const initialState = buildInitialEditorState(target, openedFrom);
+  const [name, setName] = useState(initialState.name);
+  const [amountState, setAmountState] = useState<ExpenseAmountState>(initialState.amountState);
   const { amountStr, isWeekly } = amountState;
-  const [category, setCategory] = useState('Bills & Services');
-  const [account, setAccount] = useState<AccountType>('Mortgage');
-  const [payee, setPayee] = useState<string | null>(null);
+  const [category, setCategory] = useState(initialState.category);
+  const [account, setAccount] = useState<AccountType>(initialState.account);
+  const [payee, setPayee] = useState<string | null>(initialState.payee);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const activeDoc = openedFrom;
+    const next = buildInitialEditorState(target, openedFrom);
     setConfirmDelete(false);
     setError(null);
     setSaving(false);
-
-    if (target.kind === 'sharedBill') {
-      setName(target.label);
-      setAmountState(createExpenseAmountState(String(target.value), false, false));
-    } else if (target.kind === 'income') {
-      setName(target.item.name);
-      setAmountState(createExpenseAmountState(String(target.item.amount), false, false));
-    } else if (target.kind === 'allowance') {
-      setName('Monthly Spending Allowance');
-      setAmountState(createExpenseAmountState(String(target.amount), false, false));
-    } else if (target.kind === 'expense') {
-      const others = activeDoc.people
-        .filter((p) => p.index !== target.personIndex)
-        .map((p) => p.name);
-      const matchedPayee = detectPayeeName(target.item.name, others);
-      setName(matchedPayee ? applyPayeeTag(target.item.name, null) : target.item.name);
-      setPayee(matchedPayee);
-      if (target.item.weeklyAmount !== null) {
-        setAmountState(createExpenseAmountState(String(target.item.weeklyAmount), true, true));
-      } else {
-        setAmountState(createExpenseAmountState(String(Number(target.item.amount.toFixed(2))), false, true));
-      }
-      setCategory(target.item.category || 'Bills & Services');
-      setAccount(target.item.account || 'Mortgage');
-    } else if (target.kind === 'addExpense') {
-      const person = activeDoc.people[target.personIndex];
-      setName('');
-      setAmountState(createExpenseAmountState('', false, false));
-      setCategory(person?.categories[0] || 'Bills & Services');
-      setAccount('Mortgage');
-      setPayee(null);
-    } else if (target.kind === 'subItem') {
-      setName(target.item.name);
-      setAmountState(createExpenseAmountState(String(target.item.amount), false, false));
-      setAccount(target.item.account ?? 'Savings');
-    } else if (target.kind === 'addSubItem') {
-      setAccount('Savings');
-      setName('');
-      setAmountState(createExpenseAmountState('', false, false));
-    }
+    setName(next.name);
+    setAmountState(next.amountState);
+    setCategory(next.category);
+    setAccount(next.account);
+    setPayee(next.payee);
   }, [target, openedFrom]);
 
   const subscription = 'section' in target && target.section === 'monthlySubscriptions';
@@ -188,26 +304,22 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
       setError('Enter an amount with at most two decimal places. Allowances and shared bills must be zero or greater.');
       return;
     }
-    const baseName = name.trim();
     const isExpense = target.kind === 'expense' || target.kind === 'addExpense';
-    if (isExpense && /\(pay\b/i.test(baseName)) {
-      setError('Use the payee buttons to add a reimbursement.');
-      return;
-    }
-    if (isExpense && openedFrom.monthlyFirst && monthlyPayee(baseName, otherPeople) !== null) {
-      setError('The sheet counts names anywhere in an expense as reimbursements. Remove the name and use the payee buttons.');
-      return;
-    }
-    const proposedName = isExpense && baseName ? applyPayeeTag(baseName, payee) : baseName;
-    // Keep the workbook's original "(pay ...)" casing on amount-only changes.
-    const cleanName = target.kind === 'expense' &&
-      proposedName === applyPayeeTag(target.item.name, detectPayeeName(target.item.name, otherPeople))
-      ? target.item.name : proposedName;
-    if (isExpense && openedFrom.monthlyFirst && cleanName && monthlyPayee(cleanName, otherPeople) !== payee) {
-      setError('This label matches both payees. Use distinct names in the workbook before saving this reimbursement.');
-      return;
-    }
-    if (['income', 'expense', 'addExpense', 'subItem', 'addSubItem'].includes(target.kind) && !cleanName) {
+    let cleanName = name.trim();
+    if (isExpense) {
+      const labelResult = resolveExpenseLabel({
+        name,
+        payee,
+        otherPeople,
+        monthlyFirst: openedFrom.monthlyFirst,
+        existingName: target.kind === 'expense' ? target.item.name : undefined,
+      });
+      if (!labelResult.ok) {
+        setError(labelResult.error);
+        return;
+      }
+      cleanName = labelResult.cleanName;
+    } else if (['income', 'subItem', 'addSubItem'].includes(target.kind) && !cleanName) {
       setError('Enter a name for this entry.');
       return;
     }
@@ -246,7 +358,9 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
             const amountFields = { weeklyAmount, amount, formula: weeklyAmount === null ? null : `=${weeklyAmount}*52/12` };
             p.expenses.push({ ...fields, ...amountFields, id: crypto.randomUUID(), row: -1, linked: false, linkedTarget: null });
           }
-          if (fields.category && !p.categories.includes(fields.category)) p.categories.push(fields.category);
+          if (fields.category && !p.categories.some((c) => c.toLowerCase() === fields.category!.toLowerCase())) {
+            p.categories.push(fields.category);
+          }
         } else {
           const list = target.section === 'insurance' ? p.insuranceItems : p[target.section];
           if (target.kind === 'addSubItem') {
@@ -320,19 +434,7 @@ export const EditBottomSheet: React.FC<EditBottomSheetProps> = ({ target, opened
       ? `Add ${target.sectionLabel}`
       : `Edit ${target.sectionLabel}`;
 
-  const defaultCategories = [
-    'Housing',
-    'Food',
-    'Transportation',
-    'Bills & Services',
-    'Insurance',
-    'Subscriptions',
-    'Personal & Leisure',
-    'Debt',
-  ];
-  const categoryOptions = !sandboxActive && person?.openSlots?.categories === 0 ? person.categories : Array.from(
-    new Set([...(person?.categories || []), ...defaultCategories])
-  );
+  const categoryOptions = getCategoryOptions(person, sandboxActive);
 
   return (
     <ModalSheet titleId="edit-title" onClose={onClose} busy={saving}

@@ -4,7 +4,7 @@ Reviewed December 29, 2026 · `main` at `584286ae93e22716ee1bad3819b079c5079a69d
 
 **15 findings across the app and Sheets bridge.** Three are high priority, nine are medium and three are low. The examples below use synthetic households. They do not establish that any live workbook has these problems.
 
-**Status as of December 29, 2026:** All three high-priority findings (H1–H3) and all nine medium-priority findings (M1–M9) are complete in the code. The three low-priority findings (L1–L3) remain open. All 73 local tests pass, including regression coverage for the high- and medium-priority fixes, and the production build (`tsc -b && vite build`) passes. The deployment status of the separate Apps Script bridge has not been verified.
+**Status as of December 29, 2026:** All 15 findings — high priority (H1–H3), medium priority (M1–M9), and low priority (L1–L3) — are complete in the code. All 78 local tests pass, including regression coverage for all high-, medium-, and low-priority findings, and the production build (`tsc -b && vite build`) passes. The deployment status of the separate Apps Script bridge has not been verified.
 
 | High-priority finding | Original reproduced impact | Change |
 | --- | --- | --- |
@@ -152,19 +152,25 @@ The formula normalizer reduces the actual single-cell range to `SUM(C13)`, but t
 
 ## Low priority
 
-### L1 · What-If offers more new categories than the sheet can store
+### L1 · What-If offers more new categories than the sheet can store — Complete
+
+**Status.** What-If saving to Google Sheets was removed in `479a1a0` (temporary What-If scenarios intentionally bypass sheet capacity limits and cannot trigger bridge `NO_SPACE` batch rejections). Live edits commit one change at a time and refresh `openSlots.categories` from the bridge snapshot; `EditBottomSheet` now exports `getCategoryOptions` with case-insensitive deduplication, restricts live choices to existing categories when `openSlots.categories === 0`, and falls back to an existing category when editing an uncategorized row. Regression tests cover live slot exhaustion, category reuse, and bridge `NO_SPACE` protection.
 
 With one empty category slot and neither Food nor Debt present, assign Food to one expense and Debt to another in the same draft. Both options remained available. The bridge rejected the batch with `NO_SPACE` and wrote nothing. Count distinct new categories still in use against the original capacity. Verify that reusing Food is allowed and removing its last assignment frees the slot.
 
 [Category choices](src/components/editors/EditBottomSheet.tsx#L256-L268) · [Draft categories](src/components/editors/EditBottomSheet.tsx#L178-L183) · [Slot allocation](apps-script/Code.gs#L1098-L1118)
 
-### L2 · The editor disagrees with existing payee labels
+### L2 · The editor disagrees with existing payee labels — Complete
+
+**Status.** `EditBottomSheet` now initializes expense labels with `initExpenseLabelState` (using `monthlyPayee` for monthly-first workbooks when no `(Pay ...)` suffix is present) and validates saves with `resolveExpenseLabel`, allowing amount-only updates on unchanged labels with one unambiguous recipient while preserving original `(pay ...)` casing and keeping H1’s ambiguity checks for new, changed, or ambiguous labels. Regression tests cover `Phone for Taylor`, overlapping `Chris`/`Christine` names in both orders, non-monthly-first workbooks, and amount-only bridge updates.
 
 Set Morgan’s monthly-first expense label to `Phone for Taylor`. The list shows **→ Taylor**, the editor selects **None**, and an amount-only change is blocked until the name is rewritten. For an unchanged label with one unambiguous match, show the existing recipient and allow an amount-only update. Keep H1’s ambiguity check for new or changed labels.
 
 [Editor initialization](src/components/editors/EditBottomSheet.tsx#L67-L73) · [Save validation](src/components/editors/EditBottomSheet.tsx#L127-L141) · [List payee](src/engine/calculator.ts#L104-L106)
 
-### L3 · The income chart understates overspending
+### L3 · The income chart understates overspending — Complete
+
+**Status.** `CategoryCharts` now clamps only the donut ring geometry (`ringRatio` in `[0, 1]`) while formatting the actual spending ratio with `formatSpentLabel` (showing `150%` for Morgan at $2,000 income vs. $3,005.49 expenses, and never rounding an overspend down to `100%`) and highlighting overspending in rose. Regression tests cover normal spending, Morgan’s overspending scenario, slight overspends, and clamped SVG stroke geometry.
 
 In the demo, change Morgan’s income to $2,000. Expenses of $3,005.49 show **150.3% of income** in the total card and **100% spent** in the chart. Clamp the ring geometry only. Use the actual ratio for the label or explicitly show the excess.
 

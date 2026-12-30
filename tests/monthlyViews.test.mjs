@@ -11,8 +11,12 @@ import {
   createExpenseAmountState,
   EditBottomSheet,
   editExpenseAmountState,
+  getCategoryOptions,
+  initExpenseLabelState,
+  resolveExpenseLabel,
   switchExpenseUnitState,
 } from '../src/components/editors/EditBottomSheet';
+import { CategoryCharts, formatSpentLabel } from '../src/components/charts/CategoryCharts';
 import { buildSearchRows, filterSearchRows, SearchFilterModal } from '../src/components/search/SearchFilterModal';
 import { hasReadOnlyFormulas, WhatIfBar } from '../src/components/sandbox/WhatIfBar';
 import { buildSandboxDiff } from '../src/engine/sandboxDiff';
@@ -385,4 +389,218 @@ it('shows Income Sources on the allowance budget only when multiple income rows 
   expect(allowanceView).toContain('$125.00');
   expect(allowanceView).not.toContain('Auto Insurance Breakdown');
   expect(allowanceView).not.toContain('Yearly Bills');
+});
+
+it('limits live category choices when no category slots remain and deduplicates case-insensitively', () => {
+  const withSlot = { categories: ['Housing', 'bills & services'], openSlots: { categories: 1 } };
+  const liveWithSlot = getCategoryOptions(withSlot, false);
+  expect(liveWithSlot).toContain('Housing');
+  expect(liveWithSlot).toContain('bills & services');
+  expect(liveWithSlot).not.toContain('Bills & Services');
+  expect(liveWithSlot).toContain('Food');
+  expect(liveWithSlot).toContain('Debt');
+
+  const fullSlots = { categories: ['Housing', 'Food'], openSlots: { categories: 0 } };
+  expect(getCategoryOptions(fullSlots, false)).toEqual(['Housing', 'Food']);
+  expect(getCategoryOptions(fullSlots, true)).toContain('Debt');
+
+  const doc = createDemoBudget();
+  doc.people[1].categories = ['Housing', 'Food'];
+  doc.people[1].openSlots = { categories: 0 };
+  state.activeDoc = doc;
+  state.activeComputed = computeBudget(doc);
+  state.sandboxActive = false;
+
+  const liveEditor = render(EditBottomSheet, {
+    target: { kind: 'addExpense', personIndex: 1 },
+    openedFrom: doc,
+  });
+  expect(liveEditor).toContain('>Food<');
+  expect(liveEditor).not.toContain('>Debt<');
+
+  state.sandboxActive = true;
+  const whatIfEditor = render(EditBottomSheet, {
+    target: { kind: 'addExpense', personIndex: 1 },
+    openedFrom: doc,
+  });
+  expect(whatIfEditor).toContain('>Food<');
+  expect(whatIfEditor).toContain('>Debt<');
+});
+
+it('recognizes unambiguous existing payee labels in the editor while keeping H1 ambiguity checks', () => {
+  const doc = createDemoBudget();
+  const phone = doc.people[1].expenses.find((e) => e.row === 7);
+  phone.name = 'Phone for Taylor';
+
+  const computed = computeBudget(doc);
+  expect(computed.people[1].expenses.find((e) => e.row === 7).payeeName).toBe('Taylor');
+  expect(initExpenseLabelState('Phone for Taylor', ['Alex', 'Taylor'], true)).toEqual({
+    name: 'Phone for Taylor',
+    payee: 'Taylor',
+  });
+
+  state.activeDoc = doc;
+  state.activeComputed = computed;
+  const editorHtml = render(EditBottomSheet, {
+    target: { kind: 'expense', personIndex: 1, item: phone },
+    openedFrom: doc,
+  });
+  expect(editorHtml).toContain('value="Phone for Taylor"');
+  expect(editorHtml).toMatch(/aria-pressed="true"[^>]*>Pay Taylor</);
+  expect(editorHtml).toMatch(/aria-pressed="false"[^>]*>None</);
+
+  // Unchanged label with one unambiguous match allows an amount-only update without rewriting the name.
+  expect(resolveExpenseLabel({
+    name: 'Phone for Taylor',
+    payee: 'Taylor',
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+    existingName: 'Phone for Taylor',
+  })).toEqual({ ok: true, cleanName: 'Phone for Taylor' });
+
+  const updated = structuredClone(doc);
+  const updatedPhone = updated.people[1].expenses.find((e) => e.row === 7);
+  updatedPhone.amount = 42;
+  expect(buildSandboxDiff(doc, updated).ops).toEqual([
+    { type: 'updateExpense', personIndex: 1, row: 7, amount: 42, weeklyAmount: null },
+  ]);
+
+  // Original "(pay ...)" casing is preserved on unchanged labels.
+  expect(resolveExpenseLabel({
+    name: 'Phone',
+    payee: 'Taylor',
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+    existingName: 'Phone (pay Taylor)',
+  })).toEqual({ ok: true, cleanName: 'Phone (pay Taylor)' });
+
+  // Changing payee or editing an embedded-name label still requires removing the name and using the payee buttons.
+  expect(resolveExpenseLabel({
+    name: 'Phone for Taylor',
+    payee: null,
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+    existingName: 'Phone for Taylor',
+  }).ok).toBe(false);
+  expect(resolveExpenseLabel({
+    name: 'Phone for Taylor',
+    payee: 'Alex',
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+    existingName: 'Phone for Taylor',
+  }).ok).toBe(false);
+  expect(resolveExpenseLabel({
+    name: 'Cell for Taylor',
+    payee: 'Taylor',
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+    existingName: 'Phone for Taylor',
+  }).ok).toBe(false);
+  expect(resolveExpenseLabel({
+    name: 'Phone for Taylor',
+    payee: 'Taylor',
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+  }).ok).toBe(false);
+
+  // Removing the embedded name and keeping the payee button rewrites cleanly with the standard suffix.
+  expect(resolveExpenseLabel({
+    name: 'Phone',
+    payee: 'Taylor',
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: true,
+    existingName: 'Phone for Taylor',
+  })).toEqual({ ok: true, cleanName: 'Phone (Pay Taylor)' });
+
+  // H1 ambiguity checks remain active for overlapping names in both orders.
+  for (const others of [['Chris', 'Christine'], ['Christine', 'Chris']]) {
+    expect(resolveExpenseLabel({
+      name: 'Phone for Chris',
+      payee: 'Chris',
+      otherPeople: others,
+      monthlyFirst: true,
+      existingName: 'Phone for Chris',
+    })).toEqual({ ok: true, cleanName: 'Phone for Chris' });
+    expect(resolveExpenseLabel({
+      name: 'Phone for Christine',
+      payee: null,
+      otherPeople: others,
+      monthlyFirst: true,
+      existingName: 'Phone for Christine',
+    }).ok).toBe(false);
+    expect(resolveExpenseLabel({
+      name: 'Internet',
+      payee: 'Christine',
+      otherPeople: others,
+      monthlyFirst: true,
+      existingName: 'Internet (Pay Christine)',
+    }).ok).toBe(false);
+    expect(resolveExpenseLabel({
+      name: 'Internet',
+      payee: 'Christine',
+      otherPeople: others,
+      monthlyFirst: true,
+    }).ok).toBe(false);
+  }
+
+  // Non-monthly-first workbooks continue to use suffix-only payee detection.
+  expect(initExpenseLabelState('Phone for Taylor', ['Alex', 'Taylor'], false)).toEqual({
+    name: 'Phone for Taylor',
+    payee: null,
+  });
+  expect(resolveExpenseLabel({
+    name: 'Phone for Taylor',
+    payee: null,
+    otherPeople: ['Alex', 'Taylor'],
+    monthlyFirst: false,
+    existingName: 'Phone for Taylor',
+  })).toEqual({ ok: true, cleanName: 'Phone for Taylor' });
+});
+
+it('shows actual overspending ratio in the income chart while clamping only ring geometry', () => {
+  expect(formatSpentLabel(0.733)).toBe('73%');
+  expect(formatSpentLabel(1)).toBe('100%');
+  expect(formatSpentLabel(1.502745)).toBe('150%');
+  expect(formatSpentLabel(1.003)).toBe('100.3%');
+  expect(formatSpentLabel(1.0001)).toBe('&gt;100%'.replace('&gt;', '>'));
+  expect(formatSpentLabel(-0.05)).toBe('-5%');
+
+  const circumference = 2 * Math.PI * 44;
+
+  // Normal within-budget rendering
+  const normalComputed = computeBudget(createDemoBudget());
+  const normalChart = render(CategoryCharts, {
+    person: normalComputed.people[1],
+    selectedCategory: null,
+    onSelectCategory: vi.fn(),
+  });
+  expect(normalChart).toContain('73%');
+  expect(normalChart).toContain('stroke="#38BDF8"');
+  const normalDash = normalChart.match(/stroke-dasharray="([^ ]+) ([^"]+)"/);
+  expect(normalDash).not.toBeNull();
+  expect(Number(normalDash[1])).toBeLessThan(circumference);
+
+  // Overspending: Morgan's income set to $2,000 vs $3,005.49 expenses
+  const overspentDoc = createDemoBudget();
+  overspentDoc.people[1].incomeItems[0].amount = 2000;
+  const overspentComputed = computeBudget(overspentDoc);
+  state.activeDoc = overspentDoc;
+  state.activeComputed = overspentComputed;
+
+  const viewHtml = render(PersonBudgetView, { personIndex: 1, onOpenEditor: vi.fn() });
+  expect(viewHtml).toContain('150.3% of income');
+
+  const overspentChart = render(CategoryCharts, {
+    person: overspentComputed.people[1],
+    selectedCategory: null,
+    onSelectCategory: vi.fn(),
+  });
+  expect(overspentChart).toContain('150%');
+  expect(overspentChart).not.toContain('>100%<');
+  expect(overspentChart).toContain('stroke="#FB7185"');
+  expect(overspentChart).toContain('-$1,005.49');
+  const overspentDash = overspentChart.match(/stroke-dasharray="([^ ]+) ([^"]+)"/);
+  expect(overspentDash).not.toBeNull();
+  expect(Number(overspentDash[1])).toBeCloseTo(circumference, 6);
+  expect(Number(overspentDash[2])).toBeCloseTo(circumference, 6);
 });

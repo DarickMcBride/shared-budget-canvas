@@ -8,16 +8,26 @@ interface CategoryChartsProps {
   onSelectCategory: (category: string | null) => void;
 }
 
+export function formatSpentLabel(spentRatio: number): string {
+  if (spentRatio <= 1) return fmtPercent(spentRatio, 0);
+  if (Math.round(spentRatio * 100) > 100) return fmtPercent(spentRatio, 0);
+  const oneDecimal = fmtPercent(spentRatio, 1);
+  return oneDecimal === '100.0%' ? '>100%' : oneDecimal;
+}
+
 export const CategoryCharts: React.FC<CategoryChartsProps> = ({
   person,
   selectedCategory,
   onSelectCategory,
 }) => {
   const hasIncome = person.totalIncome > 0;
-  const spentPct = hasIncome ? Math.min(1, Math.max(0, person.totalExpenses / person.totalIncome)) : 1;
+  const spentRatio = hasIncome ? person.totalExpenses / person.totalIncome : 0;
+  const ringRatio = hasIncome ? Math.min(1, Math.max(0, spentRatio)) : 1;
+  const overspent = hasIncome && spentRatio > 1;
   const radius = 44;
   const circumference = 2 * Math.PI * radius;
-  const spentStroke = circumference * spentPct;
+  const spentStroke = circumference * ringRatio;
+  const spentLabel = formatSpentLabel(spentRatio);
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
@@ -47,15 +57,17 @@ export const CategoryCharts: React.FC<CategoryChartsProps> = ({
                   cy="56"
                   r={radius}
                   fill="none"
-                  stroke="#38BDF8"
+                  stroke={overspent ? '#FB7185' : '#38BDF8'}
                   strokeWidth="12"
                   strokeDasharray={`${spentStroke} ${circumference}`}
-                  strokeLinecap="round"
+                  strokeLinecap={ringRatio > 0 ? 'round' : 'butt'}
                   className="transition-all duration-300"
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="text-base font-bold tabular-nums">{fmtPercent(spentPct, 0)}</span>
+                <span className={`text-base font-bold tabular-nums ${overspent ? 'text-rose-500 dark:text-rose-400' : ''}`}>
+                  {spentLabel}
+                </span>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400">spent</span>
               </div>
             </div>
@@ -63,17 +75,23 @@ export const CategoryCharts: React.FC<CategoryChartsProps> = ({
             <div className="flex-1 space-y-2.5 min-w-0">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
-                  <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
+                  <span className={`w-2.5 h-2.5 rounded-full ${overspent ? 'bg-rose-400' : 'bg-sky-400'}`} />
                   Expenses
                 </span>
                 <span className="font-semibold tabular-nums">{fmtCurrency(person.totalExpenses)}</span>
               </div>
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+                  <span className={`w-2.5 h-2.5 rounded-full ${overspent ? 'bg-rose-400' : 'bg-emerald-400'}`} />
                   Left Over
                 </span>
-                <span className="font-semibold text-emerald-500 dark:text-emerald-400 tabular-nums">
+                <span
+                  className={`font-semibold tabular-nums ${
+                    overspent
+                      ? 'text-rose-500 dark:text-rose-400'
+                      : 'text-emerald-500 dark:text-emerald-400'
+                  }`}
+                >
                   {fmtCurrency(person.leftOver)}
                 </span>
               </div>
